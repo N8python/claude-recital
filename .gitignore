@@ -1,0 +1,16 @@
+# --- non-essentials for the hosted demo ---
+
+# OS / editor litter
+.DS_Store
+Thumbs.db
+
+# local dev tooling (preview server config, per-machine settings)
+.claude/
+
+# fp32 debug weights (?fp32 path only): 193MB — exceeds GitHub's 100MB hard
+# limit; the demo runs entirely on the int8 .q8 file. Regenerate the q8 from
+# these with make_q8.py if you ever need to.
+model/model.safetensors
+
+# legacy v1 model (?v1 path only): 52MB of repo weight for a debug toggle
+model/music50m.q8

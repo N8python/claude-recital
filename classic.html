@@ -1,0 +1,1873 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>music-gpt · WebGPU</title>
+<style>
+  :root { --bg: #12121a; --panel: #22222f; --edge: #3a3a4c; --ink: #e8e8f0; --muted: #9a9aa8; --accent: #c0392b; --accent-hi: #d64535; }
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, "Segoe UI", sans-serif; max-width: 900px; margin: 2.2rem auto 3rem; padding: 0 1.2rem;
+         color: var(--ink); background: radial-gradient(1100px 500px at 18% -8%, #1c1c2c 0%, var(--bg) 62%) fixed var(--bg); }
+  h1 { font: italic 600 1.7rem/1.2 ui-serif, Georgia, serif; margin: 0 0 .2rem; letter-spacing: .01em; }
+  h1 em { color: var(--accent-hi); font-style: inherit; }
+  .sub { color: var(--muted); font-size: .82rem; margin: 0 0 1.1rem; }
+  .controls { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem; margin: .9rem 0 .3rem; }
+  .controls .grow { flex: 1; }
+  button { font: 500 .9rem/1 -apple-system, sans-serif; padding: .58rem 1.15rem; border-radius: 999px;
+           border: 1px solid var(--edge); background: var(--panel); color: var(--ink); cursor: pointer;
+           transition: background .15s, border-color .15s, opacity .15s; }
+  button:hover:not(:disabled) { background: #2c2c3c; border-color: #565670; }
+  button:disabled { opacity: .35; cursor: default; }
+  #btnGen { background: var(--accent); border-color: transparent; color: #fff; font-weight: 600; }
+  #btnGen:hover:not(:disabled) { background: var(--accent-hi); }
+  .tok { color: var(--muted); font-size: .84rem; }
+  #ntok { width: 4.6rem; background: var(--panel); color: var(--ink); border: 1px solid var(--edge);
+          border-radius: 8px; padding: .45rem .6rem; font: inherit; text-align: right; }
+  .sliders { display: flex; gap: 1.5rem; align-items: center; flex-wrap: wrap; margin: .55rem 0 .75rem;
+             color: var(--muted); font-size: .84rem; }
+  .sliders b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; min-width: 2.4em; display: inline-block; }
+  input[type=range] { accent-color: var(--accent); vertical-align: middle; width: 8.5rem; }
+  input[type=checkbox] { accent-color: var(--accent); vertical-align: middle; }
+  #status { color: var(--muted); font-size: .85rem; min-height: 1.3em; font-variant-numeric: tabular-nums; }
+  #piano3d { height: 175px; border-radius: 12px; margin: .55rem 0 0; overflow: hidden;
+             background: linear-gradient(180deg, #191922 0%, #0c0c12 100%);
+             box-shadow: 0 10px 34px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.06); }
+  #piano3d canvas { display: block; }
+  #sheetwrap { position: relative; display: flex; overflow-x: auto; background: #f6f3ea; border-radius: 12px;
+               margin: .55rem 0 1rem; box-shadow: 0 10px 34px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.5); }
+  #clefgut { position: sticky; left: 0; z-index: 2; display: block; flex: none; }
+  #sheet { display: block; flex: none; cursor: pointer; }
+  #hl { position: absolute; top: 0; z-index: 1; pointer-events: none; }
+  details { margin: .45rem 0; }
+  details summary { color: var(--muted); font-size: .8rem; cursor: pointer; user-select: none; }
+  details summary:hover { color: var(--ink); }
+  #pno { width: 100%; height: 7rem; margin-top: .4rem; background: #0c0c12; color: #9fd49f; border-radius: 8px;
+         font-family: ui-monospace, monospace; font-size: .72rem; border: 1px solid #2c2c3a; padding: .5rem; }
+  #log { white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: .74rem; color: #b8b8c8;
+         background: #0c0c12; padding: .8rem 1rem; border-radius: 8px; border: 1px solid #2c2c3a;
+         min-height: 3rem; max-height: 16rem; overflow-y: auto; margin-top: .4rem; }
+  footer { color: #5e5e6c; font-size: .74rem; margin-top: 1.4rem; }
+  footer a { color: #8a9adf; text-decoration: none; }
+  footer a:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+<h1>music<em>·</em>gpt</h1>
+<p class="sub">a 50M-parameter byte-level piano model, running &amp; engraving live in your browser on raw WebGPU</p>
+<div class="controls">
+  <button id="btnGen" disabled>Generate</button>
+  <button id="btnPlay" disabled>Play</button>
+  <button id="btnStop" disabled>Stop</button>
+  <span class="grow"></span>
+  <span class="tok">tokens</span> <input id="ntok" value="900" size="5">
+</div>
+<div class="sliders">
+  <label>temp <input type="range" id="temp" min="0.5" max="1.5" step="0.05" value="1.0"
+    oninput="document.getElementById('tempV').textContent=this.value"> <b id="tempV">1.0</b></label>
+  <label>min_p <input type="range" id="minp" min="0" max="0.95" step="0.01" value="0.05"
+    oninput="document.getElementById('minpV').textContent=this.value"> <b id="minpV">0.05</b></label>
+  <label>rep&nbsp;penalty <input type="range" id="reppen" min="1.0" max="1.3" step="0.01" value="1.1"
+    oninput="document.getElementById('rpV').textContent=this.value"> <b id="rpV">1.1</b></label>
+  <label title="uncheck to skip all rendering during generation (sheet appears at the end)">
+    <input type="checkbox" id="liveDraw" checked> live engraving</label>
+</div>
+<p id="status">initializing…</p>
+<div id="piano3d"></div>
+<div id="sheetwrap">
+  <canvas id="clefgut"></canvas>
+  <canvas id="sheet"></canvas>
+  <canvas id="hl"></canvas>
+</div>
+<details id="rawpno">
+  <summary>raw PNO text</summary>
+  <textarea id="pno" spellcheck="false"></textarea>
+</details>
+<details id="engine">
+  <summary>engine log &amp; tests</summary>
+  <button id="btnTest" disabled style="margin:.4rem 0 0">Run parity test</button>
+  <div id="log"></div>
+</details>
+<footer>Piano samples: <a href="https://archive.org/details/SalamanderGrandPianoV3">Salamander Grand Piano</a> by Alexander Holm, CC-BY 3.0 · single-file raw-WebGPU inference, int8 weights, f16 KV</footer>
+<script>
+"use strict";
+const REF = {"bos_only":{"ids":[256],"top_ids":[74,75,73,76,72],"top_vals":[8.0201,7.9828,7.883,7.7182,7.7177]},
+             "with_prefix":{"ids":[256,56,73,78,72,56,73,75,72],"top_ids":[56,57,55,58,59],"top_vals":[8.3152,8.2289,8.0226,7.7228,7.3451]}};
+// ---------- model selection (must precede the attention-geometry constants) ----------
+const URLP = new URLSearchParams(location.search);
+const QUANT = !URLP.has("fp32");
+const V1 = URLP.has("v1");
+const MODEL_FILE = V1 ? "model/music50m.q8" : "model/music50m-v2.q8";
+const REF_FILE = V1 ? "parity_ref_ext.json" : "parity_ref_v2.json";
+const RP_WINDOW = 128;  // repetition-penalty lookback (bytes)
+
+const DIM = 512, NL = 16, NH = 4, NKV = 2, HD = 128, FF = 1536, VOCAB = 259, EPS = 1e-6, THETA = 1e6;
+// v2 hybrid attention: 14 layers sliding-window 4096, layers 4+5 global (64K ctx).
+// SWA layers keep a ring-buffer KV cache of WIN+CS entries — position p lives in
+// slot p % RING, and since the ring exceeds the window by a full chunk, a slot is
+// never overwritten while still attendable. v1 is all-global, capped at 4096.
+const MAXT = V1 ? 4096 : 65536;
+const WIN = 4096;                        // SWA window: query i attends keys [i-WIN, i]
+const CS = 512;                          // split-K chunk size (keys per attention workgroup)
+const RING = WIN + CS;                   // 4608
+const NCH_G = MAXT / CS;                 // chunks per head, global layers (8 v1 / 128 v2)
+const NCH_W = Math.ceil((WIN + 1) / CS); // chunks per head, SWA layers (9)
+const LWIN = Array.from({ length: NL }, (_, l) => (V1 || l === 4 || l === 5) ? 0 : WIN);
+const MEGA_MAXT = 4096;                  // megakernel reference path stays 4K
+
+const log = (s) => { document.getElementById("log").textContent += s + "\n"; console.log(s); };
+const status = (s) => { document.getElementById("status").textContent = s; console.log("[status]", s); };
+
+// ---------- WGSL ----------
+const WG_MATVEC = `
+struct D { m: u32, k: u32 };
+@group(0) @binding(0) var<uniform> d: D;
+@group(0) @binding(1) var<storage, read> w: array<f32>;
+@group(0) @binding(2) var<storage, read> x: array<f32>;
+@group(0) @binding(3) var<storage, read_write> y: array<f32>;
+var<workgroup> xs: array<f32, 1536>;
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+  for (var i = lid.x; i < d.k; i += 64u) { xs[i] = x[i]; }
+  workgroupBarrier();
+  let m = wg.x * 64u + lid.x;
+  if (m >= d.m) { return; }
+  var acc = 0.0; let base = m * d.k;
+  for (var k = 0u; k < d.k; k += 4u) {
+    acc += w[base+k]*xs[k] + w[base+k+1u]*xs[k+1u] + w[base+k+2u]*xs[k+2u] + w[base+k+3u]*xs[k+3u];
+  }
+  y[m] = acc;
+}`;
+const WG_RMS = `
+struct D { n: u32, eps: f32 };
+@group(0) @binding(0) var<uniform> d: D;
+@group(0) @binding(1) var<storage, read> x: array<f32>;
+@group(0) @binding(2) var<storage, read> w: array<f32>;
+@group(0) @binding(3) var<storage, read_write> y: array<f32>;
+var<workgroup> p: array<f32, 256>;
+@compute @workgroup_size(256)
+fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+  let base = wg.x * d.n;
+  var s = 0.0;
+  for (var i = lid.x; i < d.n; i += 256u) { let v = x[base+i]; s += v*v; }
+  p[lid.x] = s; workgroupBarrier();
+  for (var st = 128u; st > 0u; st >>= 1u) { if (lid.x < st) { p[lid.x] += p[lid.x+st]; } workgroupBarrier(); }
+  let r = inverseSqrt(p[0] / f32(d.n) + d.eps);
+  for (var i = lid.x; i < d.n; i += 256u) { y[base+i] = x[base+i] * r * w[i]; }
+}`;
+const WG_ROPE = `
+@group(0) @binding(0) var<storage, read_write> x: array<f32>;
+@group(0) @binding(1) var<storage, read> cs: array<f32>; // cos[128] then sin[128]
+var<workgroup> h: array<f32, 128>;
+@compute @workgroup_size(128)
+fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+  let idx = wg.x * 128u + lid.x;
+  h[lid.x] = x[idx];
+  workgroupBarrier();
+  var rot: f32;
+  if (lid.x < 64u) { rot = -h[lid.x + 64u]; } else { rot = h[lid.x - 64u]; }
+  x[idx] = h[lid.x] * cs[lid.x] + rot * cs[128u + lid.x];
+}`;
+const WG_ATTN = () => KV_ENABLE() + `
+struct D { t: u32 };
+@group(0) @binding(0) var<uniform> d: D;
+@group(0) @binding(1) var<storage, read> q: array<f32>;
+@group(0) @binding(2) var<storage, read> kc: array<${KVT()}>;
+@group(0) @binding(3) var<storage, read> vc: array<${KVT()}>;
+@group(0) @binding(4) var<storage, read_write> sc: array<f32>;
+@group(0) @binding(5) var<storage, read_write> o: array<f32>;
+var<workgroup> p: array<f32, 256>;
+@compute @workgroup_size(256)
+fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+  let hh = wg.x; let kv = hh / 2u;
+  for (var t = lid.x; t < d.t; t += 256u) {
+    var s = 0.0;
+    for (var k = 0u; k < 128u; k++) { s += q[hh*128u+k] * f32(kc[t*256u + kv*128u + k]); }
+    sc[hh*${MAXT}u+t] = s * 0.08838834764831845;
+  }
+  workgroupBarrier();
+  var mx = -1e30;
+  for (var t = lid.x; t < d.t; t += 256u) { mx = max(mx, sc[hh*${MAXT}u+t]); }
+  p[lid.x] = mx; workgroupBarrier();
+  for (var st = 128u; st > 0u; st >>= 1u) { if (lid.x < st) { p[lid.x] = max(p[lid.x], p[lid.x+st]); } workgroupBarrier(); }
+  let m = p[0]; workgroupBarrier();
+  var sm = 0.0;
+  for (var t = lid.x; t < d.t; t += 256u) { let e = exp(sc[hh*${MAXT}u+t] - m); sc[hh*${MAXT}u+t] = e; sm += e; }
+  p[lid.x] = sm; workgroupBarrier();
+  for (var st = 128u; st > 0u; st >>= 1u) { if (lid.x < st) { p[lid.x] += p[lid.x+st]; } workgroupBarrier(); }
+  let z = p[0];
+  if (lid.x < 128u) {
+    var acc = 0.0;
+    for (var t = 0u; t < d.t; t++) { acc += sc[hh*${MAXT}u+t] * f32(vc[t*256u + kv*128u + lid.x]); }
+    o[hh*128u + lid.x] = acc / z;
+  }
+}`;
+const WG_SILU = `
+@group(0) @binding(0) var<storage, read> g: array<f32>;
+@group(0) @binding(1) var<storage, read> u: array<f32>;
+@group(0) @binding(2) var<storage, read_write> y: array<f32>;
+@compute @workgroup_size(256)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x >= 1536u) { return; }
+  let x = g[gid.x];
+  y[gid.x] = (x / (1.0 + exp(-x))) * u[gid.x];
+}`;
+const WG_ADD = `
+@group(0) @binding(0) var<storage, read_write> a: array<f32>;
+@group(0) @binding(1) var<storage, read> b: array<f32>;
+@compute @workgroup_size(256)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x >= 512u) { return; }
+  a[gid.x] = a[gid.x] + b[gid.x];
+}`;
+
+const GS = 64;  // quant group size along K
+const _bfU = new Uint32Array(1), _bfF = new Float32Array(_bfU.buffer);
+function f32ToBf16(f) { _bfF[0] = f; const b = _bfU[0]; return (((b + 0x7FFF + ((b >>> 16) & 1)) >>> 16) & 0xFFFF) >>> 0; }
+function bf16ToF32(bits) { _bfU[0] = (bits << 16) >>> 0; return _bfF[0]; }
+function quantizeMatrix(arr, Mrows, K) {
+  const ng = K / GS, w8 = new Uint32Array(Mrows * K / 4), meta = new Uint32Array(Mrows * ng);
+  for (let m = 0; m < Mrows; m++) {
+    for (let g = 0; g < ng; g++) {
+      const off = m * K + g * GS;
+      let mn = Infinity, mx = -Infinity;
+      for (let k = 0; k < GS; k++) { const v = arr[off + k]; if (v < mn) mn = v; if (v > mx) mx = v; }
+      const sB = f32ToBf16(((mx - mn) / 254) || 1e-8), bB = f32ToBf16((mx + mn) / 2);
+      const s = bf16ToF32(sB), b = bf16ToF32(bB);   // quantize against DEQUANTIZED bf16 (matches shader)
+      meta[m * ng + g] = ((sB << 16) | bB) >>> 0;
+      const wbase = m * (K / 4) + g * (GS / 4);
+      for (let t = 0; t < GS / 4; t++) {
+        let word = 0;
+        for (let j = 0; j < 4; j++) {
+          let q = Math.round((arr[off + t * 4 + j] - b) / s);
+          q = Math.max(-127, Math.min(127, q));
+          word |= (q & 0xFF) << (8 * j);
+        }
+        w8[wbase + t] = word >>> 0;
+      }
+    }
+  }
+  return { w8, meta, ng };
+}
+const WG_MATVEC_Q = `
+struct D { m: u32, k: u32, ng: u32 };
+@group(0) @binding(0) var<uniform> d: D;
+@group(0) @binding(1) var<storage, read> w8: array<u32>;
+@group(0) @binding(2) var<storage, read> mt: array<u32>;
+@group(0) @binding(3) var<storage, read> x: array<f32>;
+@group(0) @binding(4) var<storage, read_write> y: array<f32>;
+var<workgroup> xs: array<f32, 1536>;
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+  for (var i = lid.x; i < d.k; i += 64u) { xs[i] = x[i]; }
+  workgroupBarrier();
+  let m = wg.x * 64u + lid.x;
+  if (m >= d.m) { return; }
+  var acc = 0.0;
+  let rowW = m * (d.k / 4u);
+  for (var g = 0u; g < d.ng; g++) {
+    let mw = mt[m * d.ng + g];
+    let s = bitcast<f32>(mw & 0xFFFF0000u);
+    let b = bitcast<f32>(mw << 16u);
+    var ga = 0.0; var gx = 0.0;
+    let base = g * 16u;
+    for (var t = 0u; t < 16u; t++) {
+      let word = w8[rowW + base + t];
+      let k0 = g * 64u + t * 4u;
+      ga += f32(i32(word << 24u) >> 24u) * xs[k0]
+          + f32(i32(word << 16u) >> 24u) * xs[k0+1u]
+          + f32(i32(word << 8u)  >> 24u) * xs[k0+2u]
+          + f32(i32(word)        >> 24u) * xs[k0+3u];
+      gx += xs[k0] + xs[k0+1u] + xs[k0+2u] + xs[k0+3u];
+    }
+    acc += s * ga + b * gx;
+  }
+  y[m] = acc;
+}`;
+
+// ---------- engine ----------
+let dev, M = {}, Q = {}, SHAPES = {}, F32CPU = {};  // M: fp32 GPUBuffers; Q: {w8, mt, ng} quantized
+let pipes = {}, layers = [], shared = {};
+// f16 KV cache (halves attention bandwidth + cache memory); ?f32kv forces fp32 for A/B.
+// Set from adapter features before any pipeline is built; KV-touching kernels are
+// functions so their WGSL can be generated per-mode. Accumulation stays f32 everywhere.
+let F16KV = false;
+const KV_ENABLE = () => F16KV ? "enable f16;\n" : "";
+const KVT = () => F16KV ? "f16" : "f32";
+const QUANT_RE = /self_attn\.(q|k|v|o)_proj|mlp\.(gate|up|down)_proj/;
+
+function _upload(bytes, usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST) {
+  const gb = dev.createBuffer({ size: bytes.byteLength, usage });
+  dev.queue.writeBuffer(gb, 0, bytes);
+  return gb;
+}
+
+async function loadSafetensors(url) {   // fp32 path (?fp32)
+  status("fetching fp32 weights…");
+  const buf = await (await fetch(url)).arrayBuffer();
+  const hlen = Number(new DataView(buf).getBigUint64(0, true));
+  const header = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 8, hlen)));
+  const dataStart = 8 + hlen;
+  for (const [name, info] of Object.entries(header)) {
+    if (name === "__metadata__") continue;
+    if (info.dtype !== "F32") throw new Error("expected F32, got " + info.dtype);
+    const [s, e] = info.data_offsets;
+    SHAPES[name] = info.shape;
+    M[name] = _upload(new Float32Array(buf, dataStart + s, (e - s) / 4));
+  }
+}
+
+async function loadQ8(url) {   // pre-quantized static file (the gimmick)
+  status("fetching int8 weights…");
+  const buf = await (await fetch(url)).arrayBuffer();
+  const hlen = Number(new DataView(buf).getBigUint64(0, true));
+  const header = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 8, hlen)));
+  if (header.format !== "music-gpt-q8-v1") throw new Error("bad q8 format");
+  const dataStart = 8 + hlen;
+  for (const [name, t] of Object.entries(header.tensors)) {
+    SHAPES[name] = t.shape;
+    if (t.kind === "q8") {
+      const w8bytes = new Uint8Array(buf, dataStart + t.w8[0], t.w8[1]);
+      const mtbytes = new Uint8Array(buf, dataStart + t.mt[0], t.mt[1]);
+      Q[name] = { w8: _upload(w8bytes), mt: _upload(mtbytes), ng: t.ng, w8bytes, mtbytes };
+    } else {
+      const arr = new Float32Array(buf, dataStart + t.data[0], t.data[1] / 4);
+      F32CPU[name] = arr;
+      M[name] = _upload(arr);
+    }
+  }
+}
+
+function mkBuf(nFloats, usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST) {
+  return dev.createBuffer({ size: nFloats * 4, usage });
+}
+function mkKV(nElems) {   // KV-cache buffer: element size tracks the KV mode
+  return dev.createBuffer({ size: nElems * (F16KV ? 2 : 4), usage: GPUBufferUsage.STORAGE });
+}
+function mkUniform(values) {
+  const b = dev.createBuffer({ size: Math.max(16, values.byteLength), usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  dev.queue.writeBuffer(b, 0, values);
+  return b;
+}
+function pipe(code) {
+  return dev.createComputePipeline({ layout: "auto", compute: { module: dev.createShaderModule({ code }), entryPoint: "main" } });
+}
+function bind(p, bufs) {
+  return dev.createBindGroup({ layout: p.getBindGroupLayout(0),
+    entries: bufs.map((b, i) => ({ binding: i, resource: { buffer: b } })) });
+}
+
+async function init() {
+  if (!navigator.gpu) { status("WebGPU NOT AVAILABLE in this browser"); log("FATAL: navigator.gpu undefined"); return; }
+  const adapter = await navigator.gpu.requestAdapter();
+  F16KV = adapter.features.has("shader-f16") && !URLP.has("f32kv");
+  dev = await adapter.requestDevice({
+    requiredFeatures: F16KV ? ["shader-f16"] : [],
+    requiredLimits: { maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize } });
+  dev.onuncapturederror = (e) => log("GPU ERROR: " + e.error.message.slice(0, 300));
+  log("WebGPU device acquired (mode: " + (QUANT ? "int8-q8-file" : "fp32")
+      + ", KV cache: " + (F16KV ? "f16" : "f32" + (adapter.features.has("shader-f16") ? " (forced)" : " (no shader-f16)")) + ")");
+  const tLoad = performance.now();
+  if (QUANT) await loadQ8(MODEL_FILE);
+  else await loadSafetensors("model/model.safetensors");
+  log(`weights loaded in ${((performance.now() - tLoad) / 1000).toFixed(1)}s: `
+      + `${Object.keys(Q).length} int8 + ${Object.keys(M).length} fp32 tensors`);
+
+  pipes = { mv: pipe(WG_MATVEC), mvq: pipe(WG_MATVEC_Q), rms: pipe(WG_RMS), rope: pipe(WG_ROPE),
+            attn: pipe(WG_ATTN()), kvapp: pipe(WG_KV_APPEND_SLOW()), silu: pipe(WG_SILU), add: pipe(WG_ADD) };
+
+  // activations
+  shared.x = mkBuf(DIM); shared.xn = mkBuf(DIM);
+  shared.q = mkBuf(NH * HD); shared.k = mkBuf(NKV * HD); shared.v = mkBuf(NKV * HD);
+  shared.q2 = mkBuf(NH * HD); shared.k2 = mkBuf(NKV * HD);
+  shared.attnOut = mkBuf(NH * HD); shared.o = mkBuf(DIM);
+  shared.g = mkBuf(FF); shared.u = mkBuf(FF); shared.h = mkBuf(FF);
+  shared.logits = mkBuf(VOCAB);
+  shared.scores = mkBuf(NH * MAXT);
+  shared.cossin = mkBuf(256);
+  shared.read = dev.createBuffer({ size: VOCAB * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  shared.tUni = mkUniform(new Uint32Array([1, 0]));
+
+  const uni = {}; // dim uniforms cache
+  const dimU = (m, k) => uni[m + "_" + k] ??= mkUniform(new Uint32Array([m, k]));
+  const dimUQ = (m, k, ng) => uni["q" + m + "_" + k] ??= mkUniform(new Uint32Array([m, k, ng]));
+  // matvec op: quantized (int8+bf16 groups) or fp32, chosen per tensor
+  const mkMV = (name, inBuf, outBuf) => {
+    const [Mr, K] = SHAPES[name];
+    if (Q[name]) {
+      return { p: pipes.mvq, b: bind(pipes.mvq, [dimUQ(Mr, K, Q[name].ng), Q[name].w8, Q[name].mt, inBuf, outBuf]), n: Math.ceil(Mr / 64) };
+    }
+    return { p: pipes.mv, b: bind(pipes.mv, [dimU(Mr, K), M[name], inBuf, outBuf]), n: Math.ceil(Mr / 64) };
+  };
+  const rmsU = (n) => uni["r" + n] ??= mkUniform(new Float32Array([0, 0])) && (() => { const b = dev.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST}); const dv=new DataView(new ArrayBuffer(16)); dv.setUint32(0,n,true); dv.setFloat32(4,EPS,true); dev.queue.writeBuffer(b,0,dv.buffer); return b; })();
+
+  for (let l = 0; l < NL; l++) {
+    const P = `model.layers.${l}.`;
+    // SWA layers: ring cache (linear-identical below RING, so the slow test path
+    // — which always attends the full range — stays exact for prefixes < 4608)
+    const cacheLen = LWIN[l] ? RING : MAXT;
+    const kc = mkKV(cacheLen * NKV * HD), vc = mkKV(cacheLen * NKV * HD);
+    layers.push({
+      kc, vc,
+      app: bind(pipes.kvapp, [shared.tUni, shared.k2, shared.v, kc, vc]),
+      ln1: bind(pipes.rms, [rmsU(DIM), shared.x, M[P + "input_layernorm.weight"], shared.xn]),
+      q: mkMV(P + "self_attn.q_proj.weight", shared.xn, shared.q),
+      k: mkMV(P + "self_attn.k_proj.weight", shared.xn, shared.k),
+      v: mkMV(P + "self_attn.v_proj.weight", shared.xn, shared.v),
+      qn: bind(pipes.rms, [rmsU(HD), shared.q, M[P + "self_attn.q_norm.weight"], shared.q2]),
+      kn: bind(pipes.rms, [rmsU(HD), shared.k, M[P + "self_attn.k_norm.weight"], shared.k2]),
+      qr: bind(pipes.rope, [shared.q2, shared.cossin]),
+      kr: bind(pipes.rope, [shared.k2, shared.cossin]),
+      at: bind(pipes.attn, [shared.tUni, shared.q2, kc, vc, shared.scores, shared.attnOut]),
+      o: mkMV(P + "self_attn.o_proj.weight", shared.attnOut, shared.o),
+      addO: bind(pipes.add, [shared.x, shared.o]),
+      ln2: bind(pipes.rms, [rmsU(DIM), shared.x, M[P + "post_attention_layernorm.weight"], shared.xn]),
+      g: mkMV(P + "mlp.gate_proj.weight", shared.xn, shared.g),
+      u: mkMV(P + "mlp.up_proj.weight", shared.xn, shared.u),
+      su: bind(pipes.silu, [shared.g, shared.u, shared.h]),
+      d: mkMV(P + "mlp.down_proj.weight", shared.h, shared.o),
+      addD: bind(pipes.add, [shared.x, shared.o]),
+    });
+  }
+  shared.fn = bind(pipes.rms, [rmsU(DIM), shared.x, M["model.norm.weight"], shared.xn]);
+  shared.head = bind(pipes.mv, [dimU(VOCAB, DIM), M["lm_head.weight"], shared.xn, shared.logits]);
+
+  initFast();
+  initMega();
+  status("ready — " + (V1 ? "v1" : "v2 (hybrid SWA)") + ", "
+         + (QUANT ? "int8 q8 file" : "fp32") + ", " + (F16KV ? "f16" : "f32") + " KV, "
+         + (MAXT / 1024) + "K ctx, " + (Object.keys(Q).length + Object.keys(M).length) + " tensors");
+  for (const id of ["btnTest", "btnGen"]) document.getElementById(id).disabled = false;
+}
+
+// ================= FAST PATH: GPU-resident decode chain =================
+const CHAIN = 16;  // tokens per submit
+const WG_FAST = `
+struct S { pos: u32, step: u32 };
+struct D { m: u32, k: u32, ng: u32 };
+struct SP { temp: f32, minp: f32, rp: f32, force: f32 };
+`;
+const WG_EMBED_GATHER = WG_FAST + `
+@group(0) @binding(0) var<storage, read> st: S;
+@group(0) @binding(1) var<storage, read> ids: array<u32>;
+@group(0) @binding(2) var<storage, read> emb: array<f32>;
+@group(0) @binding(3) var<storage, read_write> x: array<f32>;
+@compute @workgroup_size(256)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x < 512u) { x[gid.x] = emb[ids[st.step] * 512u + gid.x]; }
+}`;
+const WG_MVQ_LN = WG_FAST + `
+@group(0) @binding(0) var<uniform> d: D;
+@group(0) @binding(1) var<storage, read> w8: array<u32>;
+@group(0) @binding(2) var<storage, read> mt: array<u32>;
+@group(0) @binding(3) var<storage, read> lnw: array<f32>;
+@group(0) @binding(4) var<storage, read> x: array<f32>;
+@group(0) @binding(5) var<storage, read_write> y: array<f32>;
+var<workgroup> xs: array<f32, 1536>;
+var<workgroup> part: array<f32, 64>;
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+  var sq = 0.0;
+  for (var i = lid.x; i < d.k; i += 64u) { let v = x[i]; xs[i] = v; sq += v * v; }
+  part[lid.x] = sq; workgroupBarrier();
+  for (var s = 32u; s > 0u; s >>= 1u) { if (lid.x < s) { part[lid.x] += part[lid.x + s]; } workgroupBarrier(); }
+  let rms = inverseSqrt(part[0] / f32(d.k) + 1e-6);
+  workgroupBarrier();
+  for (var i = lid.x; i < d.k; i += 64u) { xs[i] = xs[i] * rms * lnw[i]; }
+  workgroupBarrier();
+  let m = wg.x * 64u + lid.x;
+  if (m >= d.m) { return; }
+  var acc = 0.0;
+  let rowW = m * (d.k / 4u);
+  for (var g = 0u; g < d.ng; g++) {
+    let mw = mt[m * d.ng + g];
+    let s = bitcast<f32>(mw & 0xFFFF0000u); let b = bitcast<f32>(mw << 16u);
+    var ga = 0.0; var gx = 0.0;
+    for (var t = 0u; t < 16u; t++) {
+      let word = w8[rowW + g * 16u + t]; let k0 = g * 64u + t * 4u;
+      ga += f32(i32(word << 24u) >> 24u) * xs[k0] + f32(i32(word << 16u) >> 24u) * xs[k0+1u]
+          + f32(i32(word << 8u) >> 24u) * xs[k0+2u] + f32(i32(word) >> 24u) * xs[k0+3u];
+      gx += xs[k0] + xs[k0+1u] + xs[k0+2u] + xs[k0+3u];
+    }
+    acc += s * ga + b * gx;
+  }
+  y[m] = acc;
+}`;
+const WG_MVQ_EPI = (loadExpr, addOut) => WG_FAST + `
+@group(0) @binding(0) var<uniform> d: D;
+@group(0) @binding(1) var<storage, read> w8: array<u32>;
+@group(0) @binding(2) var<storage, read> mt: array<u32>;
+@group(0) @binding(3) var<storage, read> x: array<f32>;
+@group(0) @binding(4) var<storage, read_write> y: array<f32>;
+var<workgroup> xs: array<f32, 1536>;
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+  for (var i = lid.x; i < d.k; i += 64u) { xs[i] = ${loadExpr}; }
+  workgroupBarrier();
+  let m = wg.x * 64u + lid.x;
+  if (m >= d.m) { return; }
+  var acc = 0.0;
+  let rowW = m * (d.k / 4u);
+  for (var g = 0u; g < d.ng; g++) {
+    let mw = mt[m * d.ng + g];
+    let s = bitcast<f32>(mw & 0xFFFF0000u); let b = bitcast<f32>(mw << 16u);
+    var ga = 0.0; var gx = 0.0;
+    for (var t = 0u; t < 16u; t++) {
+      let word = w8[rowW + g * 16u + t]; let k0 = g * 64u + t * 4u;
+      ga += f32(i32(word << 24u) >> 24u) * xs[k0] + f32(i32(word << 16u) >> 24u) * xs[k0+1u]
+          + f32(i32(word << 8u) >> 24u) * xs[k0+2u] + f32(i32(word) >> 24u) * xs[k0+3u];
+      gx += xs[k0] + xs[k0+1u] + xs[k0+2u] + xs[k0+3u];
+    }
+    acc += s * ga + b * gx;
+  }
+  ${addOut ? "y[m] = y[m] + acc;" : "y[m] = acc;"}
+}`;
+const WG_QKNORM_ROPE = (ring = 0) => KV_ENABLE() + WG_FAST + `
+fn slotOf(p: u32) -> u32 { return ${ring > 0 ? `p % ${ring}u` : "p"}; }
+@group(0) @binding(0) var<storage, read> st: S;
+@group(0) @binding(1) var<storage, read> invf: array<f32>;
+@group(0) @binding(2) var<storage, read> qnw: array<f32>;
+@group(0) @binding(3) var<storage, read> knw: array<f32>;
+@group(0) @binding(4) var<storage, read> qkv: array<f32>;
+@group(0) @binding(5) var<storage, read_write> q2: array<f32>;
+@group(0) @binding(6) var<storage, read_write> kc: array<${KVT()}>;
+@group(0) @binding(7) var<storage, read_write> vc: array<${KVT()}>;
+var<workgroup> part: array<f32, 128>;
+var<workgroup> hbuf: array<f32, 128>;
+@compute @workgroup_size(128)
+fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+  let h = wg.x;
+  if (h >= 6u) {   // V lanes: copy straight into the cache at st.pos (replaces WG_KV_APPEND)
+    let i = (h - 6u) * 128u + lid.x;
+    vc[slotOf(st.pos) * 256u + i] = ${KVT()}(qkv[768u + i]);
+    return;
+  }
+  let isK = h >= 4u;
+  let src = select(h * 128u, 512u + (h - 4u) * 128u, isK);
+  let v = qkv[src + lid.x];
+  part[lid.x] = v * v; workgroupBarrier();
+  for (var s = 64u; s > 0u; s >>= 1u) { if (lid.x < s) { part[lid.x] += part[lid.x + s]; } workgroupBarrier(); }
+  let rms = inverseSqrt(part[0] / 128.0 + 1e-6);
+  let w = select(qnw[lid.x], knw[lid.x], isK);
+  hbuf[lid.x] = v * rms * w;
+  workgroupBarrier();
+  let ang = f32(st.pos) * invf[lid.x % 64u];
+  var rot: f32;
+  if (lid.x < 64u) { rot = -hbuf[lid.x + 64u]; } else { rot = hbuf[lid.x - 64u]; }
+  let o = hbuf[lid.x] * cos(ang) + rot * sin(ang);
+  if (isK) { kc[slotOf(st.pos) * 256u + (h - 4u) * 128u + lid.x] = ${KVT()}(o); } else { q2[h * 128u + lid.x] = o; }
+}`;
+// Slow-path KV append: convert-and-store (replaces raw copyBufferToBuffer, which
+// can't do the f32 -> f16 conversion). d.t is pos+1, same uniform the attn kernel gets.
+const WG_KV_APPEND_SLOW = () => KV_ENABLE() + `
+struct D { t: u32 };
+@group(0) @binding(0) var<uniform> d: D;
+@group(0) @binding(1) var<storage, read> k2: array<f32>;
+@group(0) @binding(2) var<storage, read> v: array<f32>;
+@group(0) @binding(3) var<storage, read_write> kc: array<${KVT()}>;
+@group(0) @binding(4) var<storage, read_write> vc: array<${KVT()}>;
+@compute @workgroup_size(256)
+fn main(@builtin(local_invocation_id) lid: vec3<u32>) {
+  let p = (d.t - 1u) * 256u;
+  kc[p + lid.x] = ${KVT()}(k2[lid.x]);
+  vc[p + lid.x] = ${KVT()}(v[lid.x]);
+}`;
+// Split-K flash-decoding attention over fixed CS-key chunks of the ABSOLUTE
+// position range [a0, pos], where a0 = 0 for global layers and max(0, pos-WIN)
+// for sliding-window layers (matching flash-attn window_size=(WIN,0): keys
+// [i-WIN, i] inclusive). Windowed layers read/write ring slot a % RING. Each
+// workgroup writes an unnormalized partial (max m, sum z, o[128]) at stride 132
+// (m, z, 2 pad for vec4 alignment, 128 o); the combine happens in the o-proj.
+// Chunks past the live range write empty markers the combine never reads.
+const PT_STRIDE = 132;
+const WG_ATTN_P1 = (win, nch) => KV_ENABLE() + WG_FAST + `
+fn slotOf(p: u32) -> u32 { return ${win > 0 ? `p % ${RING}u` : "p"}; }
+@group(0) @binding(0) var<storage, read> st: S;
+@group(0) @binding(1) var<storage, read> q: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> kc: array<vec4<${KVT()}>>;
+@group(0) @binding(3) var<storage, read> vc: array<vec4<${KVT()}>>;
+@group(0) @binding(4) var<storage, read_write> pt: array<f32>;
+var<workgroup> qs: array<vec4<f32>, 32>;
+var<workgroup> ws: array<f32, ${CS}>;
+var<workgroup> red: array<f32, 256>;
+var<workgroup> vacc: array<vec4<f32>, 256>;
+@compute @workgroup_size(256)
+fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+  let hh = wg.x / ${nch}u; let c = wg.x % ${nch}u; let kv = hh / 2u;
+  let T = st.pos + 1u;
+  let a0 = ${win > 0 ? `select(0u, T - ${win + 1}u, T > ${win + 1}u)` : "0u"};
+  let s0 = a0 + c * ${CS}u;
+  let base = wg.x * ${PT_STRIDE}u;
+  if (s0 >= T) { if (lid.x == 0u) { pt[base] = -1e30; pt[base + 1u] = 0.0; } return; }
+  let n = min(${CS}u, T - s0);
+  if (lid.x < 32u) { qs[lid.x] = q[hh * 32u + lid.x]; }
+  workgroupBarrier();
+  for (var i = lid.x; i < n; i += 256u) {
+    let kb = slotOf(s0 + i) * 64u + kv * 32u;
+    var s = 0.0;
+    for (var j = 0u; j < 32u; j++) { s += dot(vec4<f32>(kc[kb + j]), qs[j]); }
+    ws[i] = s * 0.08838834764831845;
+  }
+  workgroupBarrier();
+  var mx = -1e30;
+  for (var i = lid.x; i < n; i += 256u) { mx = max(mx, ws[i]); }
+  red[lid.x] = mx; workgroupBarrier();
+  for (var s = 128u; s > 0u; s >>= 1u) { if (lid.x < s) { red[lid.x] = max(red[lid.x], red[lid.x + s]); } workgroupBarrier(); }
+  let m = red[0]; workgroupBarrier();
+  var sm = 0.0;
+  for (var i = lid.x; i < n; i += 256u) { let e = exp(ws[i] - m); ws[i] = e; sm += e; }
+  red[lid.x] = sm; workgroupBarrier();
+  for (var s = 128u; s > 0u; s >>= 1u) { if (lid.x < s) { red[lid.x] += red[lid.x + s]; } workgroupBarrier(); }
+  // V accumulation: 8 t-lanes x 32 vec4 dims, all 256 threads active
+  let dv = lid.x % 32u; let g = lid.x / 32u;
+  var acc = vec4<f32>(0.0);
+  for (var i = g; i < n; i += 8u) { acc += ws[i] * vec4<f32>(vc[slotOf(s0 + i) * 64u + kv * 32u + dv]); }
+  vacc[lid.x] = acc; workgroupBarrier();
+  if (lid.x < 32u) {
+    var s4 = vacc[lid.x];
+    for (var g2 = 1u; g2 < 8u; g2++) { s4 += vacc[g2 * 32u + lid.x]; }
+    let ob = base + 4u + lid.x * 4u;
+    pt[ob] = s4.x; pt[ob + 1u] = s4.y; pt[ob + 2u] = s4.z; pt[ob + 3u] = s4.w;
+  }
+  if (lid.x == 0u) { pt[base] = m; pt[base + 1u] = red[0]; }
+}`;
+// o-proj matvec with the split-K combine fused into the xs load (log-sum-exp over
+// chunks); loops only the chunks live at the current position, computed from st.
+const WG_MVQ_O = (win, nch) => WG_FAST + `
+@group(0) @binding(0) var<uniform> d: D;
+@group(0) @binding(1) var<storage, read> w8: array<u32>;
+@group(0) @binding(2) var<storage, read> mt: array<u32>;
+@group(0) @binding(3) var<storage, read> pt: array<f32>;
+@group(0) @binding(4) var<storage, read_write> y: array<f32>;
+@group(0) @binding(5) var<storage, read> st: S;
+var<workgroup> xs: array<f32, 1536>;
+fn combine(i: u32) -> f32 {
+  let hh = i / 128u; let dd = i % 128u;
+  let T = st.pos + 1u;
+  let used = ${win > 0 ? `min(T, ${win + 1}u)` : "T"};
+  let nc = min(${nch}u, (used + ${CS - 1}u) / ${CS}u);
+  var mx = -1e30;
+  for (var c = 0u; c < nc; c++) { mx = max(mx, pt[(hh * ${nch}u + c) * ${PT_STRIDE}u]); }
+  var z = 0.0; var o = 0.0;
+  for (var c = 0u; c < nc; c++) {
+    let b = (hh * ${nch}u + c) * ${PT_STRIDE}u;
+    let w = exp(pt[b] - mx);
+    z += w * pt[b + 1u];
+    o += w * pt[b + 4u + dd];
+  }
+  return o / z;
+}
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+  for (var i = lid.x; i < d.k; i += 64u) { xs[i] = combine(i); }
+  workgroupBarrier();
+  let m = wg.x * 64u + lid.x;
+  if (m >= d.m) { return; }
+  var acc = 0.0;
+  let rowW = m * (d.k / 4u);
+  for (var g = 0u; g < d.ng; g++) {
+    let mw = mt[m * d.ng + g];
+    let s = bitcast<f32>(mw & 0xFFFF0000u); let b = bitcast<f32>(mw << 16u);
+    var ga = 0.0; var gx = 0.0;
+    for (var t = 0u; t < 16u; t++) {
+      let word = w8[rowW + g * 16u + t]; let k0 = g * 64u + t * 4u;
+      ga += f32(i32(word << 24u) >> 24u) * xs[k0] + f32(i32(word << 16u) >> 24u) * xs[k0+1u]
+          + f32(i32(word << 8u) >> 24u) * xs[k0+2u] + f32(i32(word) >> 24u) * xs[k0+3u];
+      gx += xs[k0] + xs[k0+1u] + xs[k0+2u] + xs[k0+3u];
+    }
+    acc += s * ga + b * gx;
+  }
+  y[m] = y[m] + acc;
+}`;
+const WG_MV_LN = WG_FAST + `
+@group(0) @binding(0) var<uniform> d: D;
+@group(0) @binding(1) var<storage, read> w: array<f32>;
+@group(0) @binding(2) var<storage, read> lnw: array<f32>;
+@group(0) @binding(3) var<storage, read> x: array<f32>;
+@group(0) @binding(4) var<storage, read_write> y: array<f32>;
+var<workgroup> xs: array<f32, 1536>;
+var<workgroup> part: array<f32, 64>;
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+  var sq = 0.0;
+  for (var i = lid.x; i < d.k; i += 64u) { let v = x[i]; xs[i] = v; sq += v * v; }
+  part[lid.x] = sq; workgroupBarrier();
+  for (var s = 32u; s > 0u; s >>= 1u) { if (lid.x < s) { part[lid.x] += part[lid.x + s]; } workgroupBarrier(); }
+  let rms = inverseSqrt(part[0] / f32(d.k) + 1e-6);
+  workgroupBarrier();
+  for (var i = lid.x; i < d.k; i += 64u) { xs[i] = xs[i] * rms * lnw[i]; }
+  workgroupBarrier();
+  let m = wg.x * 64u + lid.x;
+  if (m >= d.m) { return; }
+  var acc = 0.0;
+  for (var k = 0u; k < d.k; k++) { acc += w[m * d.k + k] * xs[k]; }
+  y[m] = acc;
+}`;
+const WG_SAMPLE = WG_FAST + `
+@group(0) @binding(0) var<storage, read_write> st: S;
+@group(0) @binding(1) var<uniform> pr: SP;
+@group(0) @binding(2) var<storage, read_write> lg: array<f32>;
+@group(0) @binding(3) var<storage, read> rnd: array<f32>;
+@group(0) @binding(4) var<storage, read_write> ids: array<u32>;
+@group(0) @binding(5) var<storage, read_write> hist: array<u32>;
+var<workgroup> part: array<f32, 256>;
+@compute @workgroup_size(256)
+fn main(@builtin(local_invocation_id) lid: vec3<u32>) {
+  if (lid.x == 0u) { lg[256] = -1e30; lg[258] = -1e30; }
+  workgroupBarrier();
+  if (pr.rp > 1.001) {   // windowed repetition penalty (once per id in window)
+    for (var i = lid.x; i < 259u; i += 256u) {
+      var seen = false;
+      for (var h = 0u; h < ${128}u; h++) { if (hist[h] == i) { seen = true; break; } }
+      if (seen) { let v = lg[i]; lg[i] = select(v * pr.rp, v / pr.rp, v > 0.0); }
+    }
+  }
+  workgroupBarrier();
+  var mx = -1e30;
+  for (var i = lid.x; i < 259u; i += 256u) { mx = max(mx, lg[i]); }
+  part[lid.x] = mx; workgroupBarrier();
+  for (var s = 128u; s > 0u; s >>= 1u) { if (lid.x < s) { part[lid.x] = max(part[lid.x], part[lid.x+s]); } workgroupBarrier(); }
+  let m = part[0]; workgroupBarrier();
+  var sum = 0.0;
+  for (var i = lid.x; i < 259u; i += 256u) {
+    var u = exp((lg[i] - m) / pr.temp);
+    if (u < pr.minp) { u = 0.0; }
+    lg[i] = u; sum += u;
+  }
+  part[lid.x] = sum; workgroupBarrier();
+  for (var s = 128u; s > 0u; s >>= 1u) { if (lid.x < s) { part[lid.x] += part[lid.x+s]; } workgroupBarrier(); }
+  if (lid.x == 0u) {
+    var id = 257u;
+    if (ids[st.step] != 257u) {
+      if (pr.temp < 0.02) {
+        var best = -1.0;
+        for (var i = 0u; i < 259u; i++) { if (lg[i] > best) { best = lg[i]; id = i; } }
+      } else {
+        var r = rnd[st.step] * part[0];
+        id = 258u;
+        for (var i = 0u; i < 259u; i++) { r -= lg[i]; if (r <= 0.0) { id = i; break; } }
+        if (id == 258u) { id = 257u; }
+      }
+    }
+    if (pr.force < 0.5) { ids[st.step + 1u] = id; }   // forced mode: keep prefilled ids
+    hist[st.pos % ${128}u] = id;
+    st.pos += 1u; st.step += 1u;
+  }
+}`;
+
+// RoPE tables on CPU per position
+const invFreq = Array.from({ length: 64 }, (_, i) => 1 / Math.pow(THETA, (2 * i) / HD));
+function uploadRope(pos) {
+  const cs = new Float32Array(256);
+  for (let i = 0; i < 64; i++) {
+    const a = pos * invFreq[i];
+    cs[i] = Math.cos(a); cs[64 + i] = Math.cos(a);
+    cs[128 + i] = Math.sin(a); cs[192 + i] = Math.sin(a);
+  }
+  dev.queue.writeBuffer(shared.cossin, 0, cs);
+}
+
+// ============ MEGAKERNEL: one dispatch per token, one workgroup ============
+// scratch f32 layout
+const SX = 0, SXN = 512, SQKV = 1024, SQ2 = 2048, SK2 = 2560, SGU = 2816, SLG = 5888, SSC = 6147, SRND = 10243, SCR_LEN = 10259;
+let MEGA = null;
+function genMegaWGSL(off) {
+  const arr = (a) => `array<u32, ${a.length}>(${a.map(v => v + "u").join(",")})`;
+  return KV_ENABLE() + `
+struct SP { temp: f32, minp: f32 };
+@group(0) @binding(0) var<uniform> pr: SP;
+@group(0) @binding(1) var<storage, read> w8: array<u32>;
+@group(0) @binding(2) var<storage, read> mt: array<u32>;
+@group(0) @binding(3) var<storage, read> fw: array<f32>;
+@group(0) @binding(4) var<storage, read_write> kc: array<${KVT()}>;
+@group(0) @binding(5) var<storage, read_write> vc: array<${KVT()}>;
+@group(0) @binding(6) var<storage, read_write> su: array<u32>;   // [0]=pos [1]=step [2..]=ids
+@group(0) @binding(7) var<storage, read_write> S: array<f32>;    // scratch
+const QKV_W8 = ${arr(off.qkvW8)};   // 16 layers x 3 (q,k,v) word offsets
+const QKV_MT = ${arr(off.qkvMt)};
+const O_W8 = ${arr(off.oW8)}; const O_MT = ${arr(off.oMt)};
+const GU_W8 = ${arr(off.guW8)};     // 16 x 2 (gate,up)
+const GU_MT = ${arr(off.guMt)};
+const DN_W8 = ${arr(off.dnW8)}; const DN_MT = ${arr(off.dnMt)};
+const LN1 = ${arr(off.ln1)}; const LN2 = ${arr(off.ln2)};
+const QN = ${arr(off.qn)}; const KN = ${arr(off.kn)};
+const EMB = ${off.emb}u; const FNORM = ${off.fnorm}u; const HEAD = ${off.head}u; const INVF = ${off.invf}u;
+const LCACHE = ${4096 * 256}u;
+var<workgroup> part: array<f32, 256>;
+
+fn redSum(tid: u32, v: f32) -> f32 {
+  part[tid] = v; workgroupBarrier();
+  for (var s = 128u; s > 0u; s >>= 1u) { if (tid < s) { part[tid] += part[tid + s]; } workgroupBarrier(); }
+  let r = part[0]; workgroupBarrier(); return r;
+}
+fn redMax(tid: u32, v: f32) -> f32 {
+  part[tid] = v; workgroupBarrier();
+  for (var s = 128u; s > 0u; s >>= 1u) { if (tid < s) { part[tid] = max(part[tid], part[tid + s]); } workgroupBarrier(); }
+  let r = part[0]; workgroupBarrier(); return r;
+}
+fn rmsInto(tid: u32, xo: u32, yo: u32, n: u32, wo: u32) {
+  var sq = 0.0;
+  for (var i = tid; i < n; i += 256u) { let v = S[xo + i]; sq += v * v; }
+  let tot = redSum(tid, sq);
+  let r = inverseSqrt(tot / f32(n) + 1e-6);
+  for (var i = tid; i < n; i += 256u) { S[yo + i] = S[xo + i] * r * fw[wo + i]; }
+  workgroupBarrier();
+}
+fn mvq(tid: u32, w8o: u32, mto: u32, Mr: u32, K: u32, xo: u32, yo: u32, addTo: bool) {
+  let ng = K / 64u;
+  for (var m = tid; m < Mr; m += 256u) {
+    var acc = 0.0;
+    let rowW = w8o + m * (K / 4u);
+    for (var g = 0u; g < ng; g++) {
+      let mw = mt[mto + m * ng + g];
+      let s = bitcast<f32>(mw & 0xFFFF0000u); let b = bitcast<f32>(mw << 16u);
+      var ga = 0.0; var gx = 0.0;
+      for (var t = 0u; t < 16u; t++) {
+        let word = w8[rowW + g * 16u + t]; let k0 = xo + g * 64u + t * 4u;
+        ga += f32(i32(word << 24u) >> 24u) * S[k0] + f32(i32(word << 16u) >> 24u) * S[k0+1u]
+            + f32(i32(word << 8u) >> 24u) * S[k0+2u] + f32(i32(word) >> 24u) * S[k0+3u];
+        gx += S[k0] + S[k0+1u] + S[k0+2u] + S[k0+3u];
+      }
+      acc += s * ga + b * gx;
+    }
+    if (addTo) { S[yo + m] = S[yo + m] + acc; } else { S[yo + m] = acc; }
+  }
+  workgroupBarrier();
+}
+
+@compute @workgroup_size(256)
+fn main(@builtin(local_invocation_id) lid: vec3<u32>) {
+  let tid = lid.x;
+  let pos = su[0]; let step = su[1];
+  // embed gather
+  let tok = su[2u + step];
+  for (var i = tid; i < 512u; i += 256u) { S[SX_ + i] = fw[EMB + tok * 512u + i]; }
+  workgroupBarrier();
+  for (var l = 0u; l < 16u; l++) {
+    rmsInto(tid, SX_, SXN_, 512u, LN1[l]);
+    mvq(tid, QKV_W8[l*3u], QKV_MT[l*3u], 512u, 512u, SXN_, SQKV_, false);
+    mvq(tid, QKV_W8[l*3u+1u], QKV_MT[l*3u+1u], 256u, 512u, SXN_, SQKV_ + 512u, false);
+    mvq(tid, QKV_W8[l*3u+2u], QKV_MT[l*3u+2u], 256u, 512u, SXN_, SQKV_ + 768u, false);
+    // qk norm + rope (6 heads)
+    for (var h = 0u; h < 6u; h++) {
+      let isK = h >= 4u;
+      let src = SQKV_ + select(h * 128u, 512u + (h - 4u) * 128u, isK);
+      var sq = 0.0;
+      if (tid < 128u) { let v = S[src + tid]; sq = v * v; }
+      let tot = redSum(tid, sq);
+      if (tid < 128u) {
+        let r = inverseSqrt(tot / 128.0 + 1e-6);
+        let w = select(fw[QN[l] + tid], fw[KN[l] + tid], isK);
+        S[SXN_ + tid] = S[src + tid] * r * w;   // reuse SXN as head temp
+      }
+      workgroupBarrier();
+      if (tid < 128u) {
+        let ang = f32(pos) * fw[INVF + (tid % 64u)];
+        var rot: f32;
+        if (tid < 64u) { rot = -S[SXN_ + tid + 64u]; } else { rot = S[SXN_ + tid - 64u]; }
+        let o = S[SXN_ + tid] * cos(ang) + rot * sin(ang);
+        if (isK) { S[SK2_ + (h - 4u) * 128u + tid] = o; } else { S[SQ2_ + h * 128u + tid] = o; }
+      }
+      workgroupBarrier();
+    }
+    // kv append
+    if (tid < 256u) {
+      kc[l * LCACHE + pos * 256u + tid] = ${KVT()}(S[SK2_ + tid]);
+      vc[l * LCACHE + pos * 256u + tid] = ${KVT()}(S[SQKV_ + 768u + tid]);
+    }
+    workgroupBarrier();
+    // attention, heads sequential
+    let T = pos + 1u;
+    for (var h = 0u; h < 4u; h++) {
+      let kv = h / 2u;
+      for (var t = tid; t < T; t += 256u) {
+        var sdot = 0.0;
+        for (var k = 0u; k < 128u; k++) { sdot += S[SQ2_ + h*128u + k] * f32(kc[l * LCACHE + t*256u + kv*128u + k]); }
+        S[SSC_ + t] = sdot * 0.08838834764831845;
+      }
+      workgroupBarrier();
+      var mx = -1e30;
+      for (var t = tid; t < T; t += 256u) { mx = max(mx, S[SSC_ + t]); }
+      let m = redMax(tid, mx);
+      var sm = 0.0;
+      for (var t = tid; t < T; t += 256u) { let e = exp(S[SSC_ + t] - m); S[SSC_ + t] = e; sm += e; }
+      let z = redSum(tid, sm);
+      if (tid < 128u) {
+        var acc = 0.0;
+        for (var t = 0u; t < T; t++) { acc += S[SSC_ + t] * f32(vc[l * LCACHE + t*256u + kv*128u + tid]); }
+        S[SXN_ + h * 128u + tid] = acc / z;   // attnOut in SXN
+      }
+      workgroupBarrier();
+    }
+    mvq(tid, O_W8[l], O_MT[l], 512u, 512u, SXN_, SX_, true);
+    rmsInto(tid, SX_, SXN_, 512u, LN2[l]);
+    mvq(tid, GU_W8[l*2u], GU_MT[l*2u], 1536u, 512u, SXN_, SGU_, false);
+    mvq(tid, GU_W8[l*2u+1u], GU_MT[l*2u+1u], 1536u, 512u, SXN_, SGU_ + 1536u, false);
+    // silu into gate half
+    for (var i = tid; i < 1536u; i += 256u) {
+      let g = S[SGU_ + i];
+      S[SGU_ + i] = (g / (1.0 + exp(-g))) * S[SGU_ + 1536u + i];
+    }
+    workgroupBarrier();
+    mvq(tid, DN_W8[l], DN_MT[l], 512u, 1536u, SGU_, SX_, true);
+  }
+  // final norm + head (fp32 weights)
+  rmsInto(tid, SX_, SXN_, 512u, FNORM);
+  for (var m = tid; m < 259u; m += 256u) {
+    var acc = 0.0;
+    for (var k = 0u; k < 512u; k++) { acc += fw[HEAD + m * 512u + k] * S[SXN_ + k]; }
+    S[SLG_ + m] = acc;
+  }
+  workgroupBarrier();
+  // sample (min_p / greedy, sticky EOS)
+  if (tid == 0u) { S[SLG_ + 256u] = -1e30; S[SLG_ + 258u] = -1e30; }
+  workgroupBarrier();
+  var mx2 = -1e30;
+  for (var i = tid; i < 259u; i += 256u) { mx2 = max(mx2, S[SLG_ + i]); }
+  let lm = redMax(tid, mx2);
+  var sum2 = 0.0;
+  for (var i = tid; i < 259u; i += 256u) {
+    var u = exp((S[SLG_ + i] - lm) / pr.temp);
+    if (u < pr.minp) { u = 0.0; }
+    S[SLG_ + i] = u; sum2 += u;
+  }
+  let Z = redSum(tid, sum2);
+  if (tid == 0u) {
+    var id = 257u;
+    if (su[2u + step] != 257u) {
+      if (pr.temp < 0.02) {
+        var best = -1.0;
+        for (var i = 0u; i < 259u; i++) { if (S[SLG_ + i] > best) { best = S[SLG_ + i]; id = i; } }
+      } else {
+        var r = S[SRND_ + step] * Z;
+        id = 258u;
+        for (var i = 0u; i < 259u; i++) { r -= S[SLG_ + i]; if (r <= 0.0) { id = i; break; } }
+        if (id == 258u) { id = 257u; }
+      }
+    }
+    su[2u + step + 1u] = id;
+    su[0] = pos + 1u; su[1] = step + 1u;
+  }
+}
+`.replaceAll("SX_", SX + "u").replaceAll("SXN_", SXN + "u").replaceAll("SQKV_", SQKV + "u")
+   .replaceAll("SQ2_", SQ2 + "u").replaceAll("SK2_", SK2 + "u").replaceAll("SGU_", SGU + "u")
+   .replaceAll("SLG_", SLG + "u").replaceAll("SSC_", SSC + "u").replaceAll("SRND_", SRND + "u");
+}
+
+function initMega() {
+  if (!QUANT) return;
+  // pack all int8/meta/f32 into three big buffers, recording word offsets
+  let w8len = 0, mtlen = 0;
+  const names = Object.keys(Q);
+  for (const n of names) { w8len += Q[n].w8bytes.byteLength; mtlen += Q[n].mtbytes.byteLength; }
+  const w8cat = new Uint8Array(w8len), mtcat = new Uint8Array(mtlen);
+  const w8off = {}, mtoff = {};
+  let ow = 0, om = 0;
+  for (const n of names) {
+    w8cat.set(Q[n].w8bytes, ow); w8off[n] = ow / 4; ow += Q[n].w8bytes.byteLength;
+    mtcat.set(Q[n].mtbytes, om); mtoff[n] = om / 4; om += Q[n].mtbytes.byteLength;
+  }
+  const fnames = Object.keys(F32CPU);
+  let flen = fnames.reduce((a, n) => a + F32CPU[n].length, 0) + 64;
+  const fcat = new Float32Array(flen); const foff = {};
+  let of = 0;
+  for (const n of fnames) { fcat.set(F32CPU[n], of); foff[n] = of; of += F32CPU[n].length; }
+  fcat.set(new Float32Array(invFreq), of);
+  const L = (i) => `model.layers.${i}.`;
+  const off = {
+    qkvW8: [], qkvMt: [], oW8: [], oMt: [], guW8: [], guMt: [], dnW8: [], dnMt: [],
+    ln1: [], ln2: [], qn: [], kn: [],
+    emb: foff["model.embed_tokens.weight"], fnorm: foff["model.norm.weight"],
+    head: foff["lm_head.weight"], invf: of,
+  };
+  for (let i = 0; i < NL; i++) {
+    for (const t of ["q", "k", "v"]) { off.qkvW8.push(w8off[L(i) + `self_attn.${t}_proj.weight`]); off.qkvMt.push(mtoff[L(i) + `self_attn.${t}_proj.weight`]); }
+    off.oW8.push(w8off[L(i) + "self_attn.o_proj.weight"]); off.oMt.push(mtoff[L(i) + "self_attn.o_proj.weight"]);
+    for (const t of ["gate", "up"]) { off.guW8.push(w8off[L(i) + `mlp.${t}_proj.weight`]); off.guMt.push(mtoff[L(i) + `mlp.${t}_proj.weight`]); }
+    off.dnW8.push(w8off[L(i) + "mlp.down_proj.weight"]); off.dnMt.push(mtoff[L(i) + "mlp.down_proj.weight"]);
+    off.ln1.push(foff[L(i) + "input_layernorm.weight"]); off.ln2.push(foff[L(i) + "post_attention_layernorm.weight"]);
+    off.qn.push(foff[L(i) + "self_attn.q_norm.weight"]); off.kn.push(foff[L(i) + "self_attn.k_norm.weight"]);
+  }
+  const p = pipe(genMegaWGSL(off));
+  const su = dev.createBuffer({ size: (2 + CHAIN + 1) * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+  const scratch = mkBuf(SCR_LEN);
+  const kcAll = mkKV(NL * MEGA_MAXT * NKV * HD), vcAll = mkKV(NL * MEGA_MAXT * NKV * HD);
+  const sp = dev.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const suRead = dev.createBuffer({ size: (2 + CHAIN + 1) * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const bg = bind(p, [sp, _upload(w8cat), _upload(mtcat), _upload(fcat), kcAll, vcAll, su, scratch]);
+  MEGA = { p, bg, su, sp, scratch, suRead };
+  log("megakernel ready (" + ((w8len + mtlen + fcat.byteLength) / 1e6).toFixed(1) + "MB packed)");
+}
+
+async function megaChain(startPos, lastId, temp, minp) {
+  dev.queue.writeBuffer(MEGA.su, 0, new Uint32Array([startPos, 0, lastId]));
+  const rnd = new Float32Array(CHAIN);
+  for (let i = 0; i < CHAIN; i++) rnd[i] = Math.random();
+  dev.queue.writeBuffer(MEGA.scratch, SRND * 4, rnd);
+  dev.queue.writeBuffer(MEGA.sp, 0, new Float32Array([temp, minp]));
+  const enc = dev.createCommandEncoder();
+  const pass = enc.beginComputePass();
+  pass.setPipeline(MEGA.p); pass.setBindGroup(0, MEGA.bg);
+  for (let t = 0; t < CHAIN; t++) pass.dispatchWorkgroups(1);
+  pass.end();
+  enc.copyBufferToBuffer(MEGA.su, 0, MEGA.suRead, 0, (2 + CHAIN + 1) * 4);
+  dev.queue.submit([enc.finish()]);
+  await MEGA.suRead.mapAsync(GPUMapMode.READ);
+  const out = new Uint32Array(MEGA.suRead.getMappedRange().slice(0));
+  MEGA.suRead.unmap();
+  return Array.from(out.slice(3));
+}
+
+// ---------- fast path setup ----------
+let F = null;   // fast-path pipelines, buffers, per-layer bind groups
+function initFast() {
+  if (!QUANT) return;
+  const P = {
+    gather: pipe(WG_EMBED_GATHER), mvqLn: pipe(WG_MVQ_LN),
+    mvqOG: pipe(WG_MVQ_O(0, NCH_G)), mvqOW: pipe(WG_MVQ_O(WIN, NCH_W)),
+    mvqSiluAdd: pipe(WG_MVQ_EPI("(x[i] / (1.0 + exp(-x[i]))) * x[i + 1536u]", true)),
+    qkropeG: pipe(WG_QKNORM_ROPE(0)), qkropeW: pipe(WG_QKNORM_ROPE(RING)),
+    attnG: pipe(WG_ATTN_P1(0, NCH_G)), attnW: pipe(WG_ATTN_P1(WIN, NCH_W)),
+    mvLn: pipe(WG_MV_LN), sample: pipe(WG_SAMPLE),
+  };
+  const st = mkBuf(2);                       // {pos, step}
+  const ids = mkBuf(CHAIN + 1);              // u32 ids ring for one chain
+  const rnd = mkBuf(CHAIN);
+  const hist = mkBuf(RP_WINDOW);             // last-N generated ids (rep penalty)
+  const sp = dev.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const invf = _upload(new Float32Array(invFreq));
+  const qkv = mkBuf(NH * HD + 2 * NKV * HD); // 1024
+  const gu = mkBuf(2 * FF);                  // 3072
+  const ptb = mkBuf(NH * Math.max(NCH_G, NCH_W) * PT_STRIDE); // split-K attention partials
+  const idsRead = dev.createBuffer({ size: (CHAIN + 1) * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const uni = {};
+  const dimUQ = (m, k) => uni[m + "_" + k] ??= mkUniform(new Uint32Array([m, k, k / GS]));
+
+  const concatQ = (names) => {   // stack row-major quantized tensors along M
+    const w8len = names.reduce((a, n) => a + Q[n].w8bytes.byteLength, 0);
+    const mtlen = names.reduce((a, n) => a + Q[n].mtbytes.byteLength, 0);
+    const w8 = dev.createBuffer({ size: w8len, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    const mt = dev.createBuffer({ size: mtlen, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    let ow = 0, om = 0;
+    for (const n of names) {
+      dev.queue.writeBuffer(w8, ow, Q[n].w8bytes); ow += Q[n].w8bytes.byteLength;
+      dev.queue.writeBuffer(mt, om, Q[n].mtbytes); om += Q[n].mtbytes.byteLength;
+    }
+    return { w8, mt };
+  };
+
+  const layersF = [];
+  for (let l = 0; l < NL; l++) {
+    const Pfx = `model.layers.${l}.`;
+    const cQKV = concatQ([Pfx + "self_attn.q_proj.weight", Pfx + "self_attn.k_proj.weight", Pfx + "self_attn.v_proj.weight"]);
+    const cGU = concatQ([Pfx + "mlp.gate_proj.weight", Pfx + "mlp.up_proj.weight"]);
+    const win = LWIN[l];
+    const qkropeP = win ? P.qkropeW : P.qkropeG;
+    const attnP = win ? P.attnW : P.attnG;
+    const oP = win ? P.mvqOW : P.mvqOG;
+    layersF.push({
+      qkv: { p: P.mvqLn, b: bind(P.mvqLn, [dimUQ(1024, DIM), cQKV.w8, cQKV.mt, M[Pfx + "input_layernorm.weight"], shared.x, qkv]), n: 16 },
+      qkropeP, qkrope: bind(qkropeP, [st, invf, M[Pfx + "self_attn.q_norm.weight"], M[Pfx + "self_attn.k_norm.weight"], qkv, shared.q2, layers[l].kc, layers[l].vc]),
+      attnP, attnN: NH * (win ? NCH_W : NCH_G),
+      attn: bind(attnP, [st, shared.q2, layers[l].kc, layers[l].vc, ptb]),
+      o: { p: oP, b: bind(oP, [dimUQ(DIM, NH * HD), Q[Pfx + "self_attn.o_proj.weight"].w8, Q[Pfx + "self_attn.o_proj.weight"].mt, ptb, shared.x, st]), n: 8 },
+      gu: { p: P.mvqLn, b: bind(P.mvqLn, [dimUQ(2 * FF, DIM), cGU.w8, cGU.mt, M[Pfx + "post_attention_layernorm.weight"], shared.x, gu]), n: 48 },
+      down: { p: P.mvqSiluAdd, b: bind(P.mvqSiluAdd, [dimUQ(DIM, FF), Q[Pfx + "mlp.down_proj.weight"].w8, Q[Pfx + "mlp.down_proj.weight"].mt, gu, shared.x]), n: 8 },
+    });
+  }
+  F = {
+    P, st, ids, rnd, sp, hist, idsRead, layersF,
+    gather: bind(P.gather, [st, ids, M["model.embed_tokens.weight"], shared.x]),
+    head: { p: P.mvLn, b: bind(P.mvLn, [dimUQ(VOCAB, DIM), M["lm_head.weight"], M["model.norm.weight"], shared.x, shared.logits]), n: Math.ceil(VOCAB / 64) },
+    sample: bind(P.sample, [st, sp, shared.logits, rnd, ids, hist]),
+  };
+}
+
+function encToken(run) {   // one token's dispatch sequence up to the logits (no sample)
+  run(F.P.gather, F.gather, 2);
+  for (const L of F.layersF) {
+    run(L.qkv.p, L.qkv.b, L.qkv.n);
+    run(L.qkropeP, L.qkrope, NH + NKV + 2);  // +2 V-copy lanes (KV append fused in)
+    run(L.attnP, L.attn, L.attnN);
+    run(L.o.p, L.o.b, L.o.n);
+    run(L.gu.p, L.gu.b, L.gu.n);
+    run(L.down.p, L.down.b, L.down.n);
+  }
+  run(F.head.p, F.head.b, F.head.n);
+}
+
+async function fastChain(startPos, lastId, temp, minp, rp) {
+  // one submit: CHAIN tokens fully on-GPU; returns sampled ids
+  dev.queue.writeBuffer(F.st, 0, new Uint32Array([startPos, 0]));
+  dev.queue.writeBuffer(F.ids, 0, new Uint32Array([lastId]));
+  const rnd = new Float32Array(CHAIN);
+  for (let i = 0; i < CHAIN; i++) rnd[i] = Math.random();
+  dev.queue.writeBuffer(F.rnd, 0, rnd);
+  dev.queue.writeBuffer(F.sp, 0, new Float32Array([temp, minp, rp ?? 1.0, 0]));
+  const enc = dev.createCommandEncoder();
+  const p = enc.beginComputePass();
+  const run = (pp, bg, n) => { p.setPipeline(pp); p.setBindGroup(0, bg); p.dispatchWorkgroups(n); };
+  for (let t = 0; t < CHAIN; t++) {
+    encToken(run);
+    run(F.P.sample, F.sample, 1);
+  }
+  p.end();
+  enc.copyBufferToBuffer(F.ids, 0, F.idsRead, 0, (CHAIN + 1) * 4);
+  dev.queue.submit([enc.finish()]);
+  await F.idsRead.mapAsync(GPUMapMode.READ);
+  const out = new Uint32Array(F.idsRead.getMappedRange().slice(0));
+  F.idsRead.unmap();
+  return Array.from(out.slice(1));
+}
+
+async function forcedChain(startPos, ids17, wantLogits) {
+  // teacher-forced chain: processes CHAIN prefilled tokens (sample kernel advances
+  // pos/step but leaves ids untouched); optionally returns the RAW logits after the
+  // last token — copied between the head and the (logit-mutating) sample dispatch.
+  dev.queue.writeBuffer(F.st, 0, new Uint32Array([startPos, 0]));
+  dev.queue.writeBuffer(F.ids, 0, new Uint32Array(ids17));
+  dev.queue.writeBuffer(F.sp, 0, new Float32Array([1, 0, 1, 1]));   // force=1
+  const enc = dev.createCommandEncoder();
+  let p = enc.beginComputePass();
+  const run = (pp, bg, n) => { p.setPipeline(pp); p.setBindGroup(0, bg); p.dispatchWorkgroups(n); };
+  for (let t = 0; t < CHAIN; t++) {
+    encToken(run);
+    if (wantLogits && t === CHAIN - 1) {
+      p.end();
+      enc.copyBufferToBuffer(shared.logits, 0, shared.read, 0, VOCAB * 4);
+      p = enc.beginComputePass();
+    }
+    run(F.P.sample, F.sample, 1);
+  }
+  p.end();
+  dev.queue.submit([enc.finish()]);
+  if (!wantLogits) return null;
+  await shared.read.mapAsync(GPUMapMode.READ);
+  const lg = new Float32Array(shared.read.getMappedRange().slice(0));
+  shared.read.unmap();
+  return lg;
+}
+
+async function longParityTest() {
+  // verifies the hybrid SWA kernels BEYOND the window boundary, where the slow
+  // full-attention path diverges from the model by construction. Reference logits
+  // from HF (which applies sliding_window via layer_types) at 16-aligned prefixes.
+  if (V1) { log("long-context parity test is v2-only"); return null; }
+  log("— long-context parity vs HF (teacher-forced, hybrid SWA fast path) —");
+  const ref = await (await fetch("parity_ref_v2_long.json")).json();
+  const ids = ref.ids;
+  const probes = new Map(ref.probes.map(pr => [pr.n, pr.logits]));
+  const maxN = Math.max(...ref.probes.map(pr => pr.n));
+  const rows = [];
+  for (let k = 0; k + CHAIN <= maxN; k += CHAIN) {
+    const seg = ids.slice(k, k + CHAIN + 1);
+    while (seg.length < CHAIN + 1) seg.push(0);
+    const want = probes.has(k + CHAIN);
+    const lg = await forcedChain(k, seg, want);
+    if (want) {
+      const refLg = probes.get(k + CHAIN);
+      const sm = (v) => { const mx = Math.max(...v); const e = v.map(x => Math.exp(x - mx)); const z = e.reduce((a, b) => a + b); return e.map(x => x / z); };
+      const pr = sm(refLg), pq = sm(Array.from(lg));
+      let kl = 0, maxd = 0;
+      for (let v = 0; v < VOCAB; v++) {
+        if (pr[v] > 1e-12) kl += pr[v] * Math.log(pr[v] / Math.max(pq[v], 1e-12));
+        maxd = Math.max(maxd, Math.abs(lg[v] - refLg[v]));
+      }
+      rows.push({ n: k + CHAIN, kl: +kl.toFixed(5), maxAbsDiff: +maxd.toFixed(4) });
+      log(`  prefix ${k + CHAIN}: KL = ${kl.toFixed(5)} nats, max |Δlogit| = ${maxd.toFixed(4)}`);
+    }
+    if ((k / CHAIN) % 64 === 63) {   // backpressure + progress
+      await dev.queue.onSubmittedWorkDone();
+      status(`long parity… ${k + CHAIN}/${maxN}`);
+    }
+  }
+  const worst = Math.max(...rows.map(r => r.kl));
+  log(`LONG PARITY: ${worst < 0.1 ? "PASS" : "FAIL"} (worst ${worst.toFixed(5)} vs target < 0.1)`);
+  status("long parity done — see log");
+  return rows;
+}
+
+async function fastGenerate(n, temp, minp, rp, onChunk, useMega) {
+  // dispatch chain is the fast path on Apple GPUs: one-workgroup megakernels
+  // starve all but one core (69-95 tok/s, degrading with context) while the
+  // 16-token dispatch chain hits ~306 tok/s. MEGA kept for reference/testing.
+  const chainFn = (MEGA && useMega) ? megaChain : fastChain;
+  const cap = (MEGA && useMega) ? MEGA_MAXT : MAXT;   // mega reference path stays 4K
+  dev.queue.writeBuffer(F.hist, 0, new Uint32Array(RP_WINDOW).fill(0xFFFFFFFF));
+  let pos = 0, lastId = 256;
+  const bytes = [];
+  const t0 = performance.now();
+  while (bytes.length < n && pos < cap - CHAIN - 2) {
+    const ids = await chainFn(pos, lastId, temp, minp, rp ?? 1.0);
+    let done = false;
+    for (const id of ids) {
+      if (id === 257 || bytes.length >= n) { done = true; break; }
+      bytes.push(id);
+    }
+    if (onChunk) onChunk(bytes);
+    if (done) break;
+    pos += CHAIN;
+    lastId = ids[CHAIN - 1];
+  }
+  return { bytes, seconds: (performance.now() - t0) / 1000 };
+}
+
+async function benchCurve(total = 3584, win = 512) {
+  // timing-only decode benchmark: tok/s per context window; ignores EOS (KV garbage is fine)
+  dev.queue.writeBuffer(F.hist, 0, new Uint32Array(RP_WINDOW).fill(0xFFFFFFFF));
+  let lastId = 256;
+  const out = [];
+  let t0 = performance.now(), n0 = 0;
+  for (let pos = 0; pos + CHAIN <= total; pos += CHAIN) {
+    const ids = await fastChain(pos, lastId, 1.0, 0.05, 1.1);
+    lastId = ids[CHAIN - 1] & 255;   // keep feeding plain bytes so EOS can't latch across chains
+    if ((pos + CHAIN) % win === 0) {
+      const dt = (performance.now() - t0) / 1000;
+      const r = +((pos + CHAIN - n0) / dt).toFixed(1);
+      out.push({ ctx: pos + CHAIN, tokps: r });
+      log(`bench ctx ${pos + CHAIN - win}-${pos + CHAIN}: ${r} tok/s`);
+      t0 = performance.now(); n0 = pos + CHAIN;
+    }
+  }
+  return out;
+}
+
+async function forward(tokenId, pos) {
+  // embed: copy row (BOS=256 etc. included in embed table)
+  const enc0 = dev.createCommandEncoder();
+  enc0.copyBufferToBuffer(M["model.embed_tokens.weight"], tokenId * DIM * 4, shared.x, 0, DIM * 4);
+  dev.queue.submit([enc0.finish()]);
+  uploadRope(pos);
+  dev.queue.writeBuffer(shared.tUni, 0, new Uint32Array([pos + 1, 0]));
+
+  const enc = dev.createCommandEncoder();
+  for (let l = 0; l < NL; l++) {
+    const L = layers[l];
+    const p = enc.beginComputePass();
+    const run = (pp, bg, wgs) => { p.setPipeline(pp); p.setBindGroup(0, bg); p.dispatchWorkgroups(wgs); };
+    const runMV = (op) => run(op.p, op.b, op.n);
+    run(pipes.rms, L.ln1, 1);
+    runMV(L.q); runMV(L.k); runMV(L.v);
+    run(pipes.rms, L.qn, NH); run(pipes.rms, L.kn, NKV);
+    run(pipes.rope, L.qr, NH); run(pipes.rope, L.kr, NKV);
+    p.end();
+    const p2 = enc.beginComputePass();
+    const run2 = (pp, bg, wgs) => { p2.setPipeline(pp); p2.setBindGroup(0, bg); p2.dispatchWorkgroups(wgs); };
+    const runMV2 = (op) => run2(op.p, op.b, op.n);
+    run2(pipes.kvapp, L.app, 1);   // convert-append k2/v at pos (f16-aware)
+    run2(pipes.attn, L.at, NH);
+    runMV2(L.o);
+    run2(pipes.add, L.addO, 2);
+    run2(pipes.rms, L.ln2, 1);
+    runMV2(L.g); runMV2(L.u);
+    run2(pipes.silu, L.su, FF / 256);
+    runMV2(L.d);
+    run2(pipes.add, L.addD, 2);
+    p2.end();
+  }
+  const p3 = enc.beginComputePass();
+  p3.setPipeline(pipes.rms); p3.setBindGroup(0, shared.fn); p3.dispatchWorkgroups(1);
+  p3.setPipeline(pipes.mv); p3.setBindGroup(0, shared.head); p3.dispatchWorkgroups(Math.ceil(VOCAB / 64));
+  p3.end();
+  enc.copyBufferToBuffer(shared.logits, 0, shared.read, 0, VOCAB * 4);
+  dev.queue.submit([enc.finish()]);
+  await shared.read.mapAsync(GPUMapMode.READ);
+  const logits = new Float32Array(shared.read.getMappedRange().slice(0));
+  shared.read.unmap();
+  return logits;
+}
+
+// ---------- sampling / PNO ----------
+function sample(logits, temp, minp) {
+  const lg = Array.from(logits);
+  lg[256] = -1e30; lg[258] = -1e30; // never BOS/PAD
+  if (temp < 0.02) {  // exact argmax, matching the GPU kernels
+    let best = 0;
+    for (let i = 1; i < lg.length; i++) if (lg[i] > lg[best]) best = i;
+    return best;
+  }
+  const mx = Math.max(...lg);
+  const probs = lg.map(v => Math.exp((v - mx) / temp));
+  const pmax = Math.max(...probs);
+  let z = 0; for (let i = 0; i < probs.length; i++) { if (probs[i] < minp * pmax) probs[i] = 0; z += probs[i]; }
+  let r = Math.random() * z;
+  for (let i = 0; i < probs.length; i++) { r -= probs[i]; if (r <= 0) return i; }
+  return 257;
+}
+const ALPH = []; for (let c = 33; c < 127; c++) { const ch = String.fromCharCode(c); if (ch !== '"' && ch !== "\\") ALPH.push(ch); }
+const IDX = Object.fromEntries(ALPH.map((c, i) => [c, i]));
+function parsePno(text) {
+  const notes = []; let tick = 0, bad = 0, i = 0;
+  while (i < text.length) {
+    const x = IDX[text[i]];
+    if (x === undefined) { bad++; i++; continue; }
+    if (x < 31) { tick += x + 1; i++; }
+    else if (x === 31) {
+      if (i + 2 < text.length && IDX[text[i+1]] !== undefined && IDX[text[i+2]] !== undefined) { tick += IDX[text[i+1]] * 92 + IDX[text[i+2]]; i += 3; } else { bad++; i++; }
+    } else if (x < 48) {
+      if (i + 2 < text.length && IDX[text[i+1]] !== undefined && IDX[text[i+2]] !== undefined && IDX[text[i+1]] <= 87) {
+        const pitch = IDX[text[i+1]] + 21, dur = 0.01 * Math.pow(3000, IDX[text[i+2]] / 91);
+        notes.push({ t: tick * 0.01, d: dur, p: pitch, v: (x - 32) * 8 + 6 }); i += 3;
+      } else { bad++; i++; }
+    } else { bad++; i++; }
+  }
+  return { notes, bad };
+}
+
+// ---------- live sheet-music view (grand staff, time-proportional, no meter) ----------
+const SHEET = (() => {
+  const S = 8, STEP = S / 2, GUT = 56, X0 = 14;
+  const wrap = document.getElementById("sheetwrap");
+  const gutC = document.getElementById("clefgut"), cv = document.getElementById("sheet");
+  const hlC = document.getElementById("hl");   // transparent overlay: sounding-note highlights
+  hlC.style.left = "0px";   // viewport-sized; rides wrap.scrollLeft via transform
+  const PAPER = "#f6f3ea", INK = "#1c1c22", LINE = "#5a554a";
+  const TRE_TOP = 58, BAS_TOP = TRE_TOP + 4 * S + 44, H = BAS_TOP + 4 * S + 58;
+  // sharps spelling: pitch class -> letter index / needs-sharp
+  const LETTER = [0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6], SHARP = [0, 1, 0, 1, 0, 0, 1, 0, 1, 0, 1, 0];
+  const diat = (m) => (Math.floor(m / 12) - 1) * 7 + LETTER[m % 12];
+  const E4 = diat(64), G2 = diat(43);          // bottom staff lines
+  const yOf = (m) => m >= 60 ? TRE_TOP + 4 * S - (diat(m) - E4) * STEP
+                             : BAS_TOP + 4 * S - (diat(m) - G2) * STEP;
+  const glyph = (d) => d >= 1.6 ? 0 : d >= 0.8 ? 1 : d >= 0.4 ? 2 : d >= 0.2 ? 3 : 4; // whole..16th
+
+  function sizeCanvas(c, w, h, dprCap) {
+    const dpr = Math.min(devicePixelRatio || 1, dprCap || Infinity);
+    c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
+    c.style.width = w + "px"; c.style.height = h + "px";
+    const g = c.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return g;
+  }
+  function staffLines(g, w) {
+    g.strokeStyle = LINE; g.lineWidth = 1;
+    for (const top of [TRE_TOP, BAS_TOP]) for (let i = 0; i < 5; i++) {
+      g.beginPath(); g.moveTo(0, top + i * S + .5); g.lineTo(w, top + i * S + .5); g.stroke();
+    }
+  }
+  function drawGutter() {
+    const g = sizeCanvas(gutC, GUT, H);
+    g.fillStyle = PAPER; g.fillRect(0, 0, GUT, H);
+    staffLines(g, GUT);
+    g.strokeStyle = INK; g.lineWidth = 2;
+    g.beginPath(); g.moveTo(1, TRE_TOP); g.lineTo(1, BAS_TOP + 4 * S); g.stroke();
+    g.fillStyle = INK;
+    g.font = "44px serif"; g.fillText("\u{1D11E}", 6, TRE_TOP + 4 * S + 8);   // treble clef
+    g.font = "34px serif"; g.fillText("\u{1D122}", 10, BAS_TOP + 3 * S + 6);  // bass clef
+    g.strokeStyle = "#d9d2c0"; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(GUT - .5, 0); g.lineTo(GUT - .5, H); g.stroke();
+  }
+  function ledgers(g, d0, x, treble) {
+    const bot = treble ? E4 : G2, top = bot + 8, y0 = treble ? TRE_TOP : BAS_TOP;
+    g.strokeStyle = LINE; g.lineWidth = 1;
+    const line = (dd) => { const y = y0 + 4 * S - (dd - bot) * STEP + .5;
+      g.beginPath(); g.moveTo(x - 9, y); g.lineTo(x + 9, y); g.stroke(); };
+    for (let dd = bot - 2; dd >= d0; dd -= 2) line(dd);
+    for (let dd = top + 2; dd <= d0; dd += 2) line(dd);
+  }
+  function drawGroup(g, ns, treble, pxSec, tOff = 0) {
+    ns.sort((a, b) => diat(a.p) - diat(b.p));
+    const x = X0 + (ns[0].t - tOff) * pxSec;
+    const cat = Math.min(...ns.map(n => glyph(n.d)));
+    const ys = ns.map(n => yOf(n.p));
+    const mid = (treble ? TRE_TOP : BAS_TOP) + 2 * S;
+    const up = ys.reduce((a, b) => a + b, 0) / ys.length > mid;
+    let prevD = -99, flip = false;
+    for (let i = 0; i < ns.length; i++) {
+      const n = ns[i], dd = diat(n.p), y = ys[i];
+      flip = (dd - prevD === 1) ? !flip : false; prevD = dd;
+      const nx = x + (flip ? 8.5 : 0);
+      placed.push({ x: nx, y, cat, t: n.t, d: n.d });
+      g.globalAlpha = 0.55 + 0.45 * Math.min(1, n.v / 127);
+      ledgers(g, dd, nx, treble);
+      if (SHARP[n.p % 12]) { g.fillStyle = INK; g.font = "12px system-ui"; g.fillText("♯", nx - 15, y + 4); }
+      g.save(); g.translate(nx, y); g.rotate(-0.3);
+      g.beginPath(); g.ellipse(0, 0, cat === 0 ? 6.4 : 5.2, 3.8, 0, 0, 7);
+      g.fillStyle = INK; g.strokeStyle = INK;
+      if (cat <= 1) { g.lineWidth = 1.7; g.stroke(); } else { g.fill(); }
+      g.restore();
+    }
+    if (cat > 0) {   // stem spanning the chord + flags for 8th/16th
+      g.globalAlpha = 0.55 + 0.45 * Math.min(1, Math.max(...ns.map(n => n.v)) / 127);
+      const sx = x + (up ? 5 : -5);
+      const yTip = up ? Math.min(...ys) - 26 : Math.max(...ys) + 26;
+      g.strokeStyle = INK; g.lineWidth = 1.4;
+      g.beginPath(); g.moveTo(sx, up ? Math.max(...ys) : Math.min(...ys)); g.lineTo(sx, yTip); g.stroke();
+      for (let f = 0; f < cat - 2; f++) {
+        const fy = yTip + (up ? 1 : -1) * f * 6;
+        g.beginPath(); g.moveTo(sx, fy);
+        g.quadraticCurveTo(sx + 7, fy + (up ? 5 : -5), sx + 5, fy + (up ? 13 : -13));
+        g.lineWidth = 2; g.stroke();
+      }
+    }
+    g.globalAlpha = 1;
+  }
+  // Live-redraw perf: during generation the sheet is a FIXED viewport-sized
+  // rolling window over the trailing seconds of music. Any draw on a growing
+  // full-piece canvas makes the compositor re-composite an ever-larger layer,
+  // and that GPU work contends directly with the WebGPU decode chains — the
+  // observed slowdown scaled with piece length even with incremental engraving.
+  // The bounded window keeps live cost constant; the full sheet is engraved
+  // exactly once, at the end.
+  let lastPxSec = 90, hlG = null, sheetG = null;
+  let allocW = 0, liveW = 0, liveOffset = 0;   // liveOffset: seconds cropped off the left in live mode
+  let hlW = 0, hlFrom = 0, hlLast = -1;        // highlight overlay: viewport width + scan cursor
+  const placed = [];   // every drawn notehead {x,y,cat,t,d}, time-ordered
+  function paintBase(g, w, pxSec, tOff) {   // paper, 2s gridlines, staff lines
+    g.fillStyle = PAPER; g.fillRect(0, 0, w, H);
+    g.strokeStyle = "rgba(120,110,90,.16)"; g.lineWidth = 1;
+    for (let s = Math.max(2, Math.ceil(tOff / 2) * 2); ; s += 2) {
+      const x = X0 + (s - tOff) * pxSec;
+      if (x >= w) break;
+      g.beginPath(); g.moveTo(x, TRE_TOP); g.lineTo(x, BAS_TOP + 4 * S); g.stroke();
+    }
+    g.strokeStyle = LINE; g.lineWidth = 1;
+    for (const top of [TRE_TOP, BAS_TOP]) for (let i = 0; i < 5; i++) {
+      g.beginPath(); g.moveTo(0, top + i * S + .5); g.lineTo(w, top + i * S + .5); g.stroke();
+    }
+  }
+  function engrave(g, notes, from, to, pxSec, tOff) {
+    const groups = new Map();   // chord = same staff, onsets within 30ms
+    for (let i = from; i < to; i++) {
+      const n = notes[i];
+      const k = (n.p >= 60 ? "t" : "b") + Math.round(n.t / 0.03);
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(n);
+    }
+    for (const [k, ns] of groups) drawGroup(g, ns, k[0] === "t", pxSec, tOff);
+  }
+  function draw(notes) {   // final, exact-width engrave of the whole piece (runs once)
+    const durS = notes.reduce((a, n) => Math.max(a, n.t + n.d), 4);   // reduce: spread overflows on huge pieces
+    const pxSec = lastPxSec = Math.min(90, 14000 / durS);
+    liveOffset = 0; liveW = 0;   // invalidate live-window state
+    allocW = Math.ceil(X0 + durS * pxSec + 60);
+    // cap device width under the 16,384 GPU max texture size, else the canvas
+    // drops to software compositing and playback-time scrolling crawls
+    sheetG = sizeCanvas(cv, allocW, H, allocW * (devicePixelRatio || 1) > 16000 ? 16000 / allocW : undefined);
+    hlC.width = 0; hlG = null; hlW = 0; hlFrom = 0;   // drop the overlay; recreated on playback
+    placed.length = 0;
+    paintBase(sheetG, allocW, pxSec, 0);
+    engrave(sheetG, notes, 0, notes.length, pxSec, 0);
+  }
+  function drawLive(notes) {   // bounded rolling window, right-anchored at the newest note
+    const pxSec = lastPxSec = 90;
+    const w = Math.max(600, (wrap.clientWidth || 860) - GUT);
+    if (liveW !== w || !sheetG) {
+      liveW = w; allocW = w;
+      sheetG = sizeCanvas(cv, w, H);
+      hlC.width = 0; hlG = null; hlW = 0; hlFrom = 0;
+    }
+    const winSec = (w - X0 - 40) / pxSec;
+    const lastT = notes.length ? notes[notes.length - 1].t : 0;
+    liveOffset = Math.max(0, lastT + 0.8 - winSec);
+    placed.length = 0; hlFrom = 0;
+    paintBase(sheetG, w, pxSec, liveOffset);
+    let from = 0;   // include long sustains reaching into the window (dur cap is 30s)
+    while (from < notes.length && notes[from].t < liveOffset - 30) from++;
+    engrave(sheetG, notes, from, notes.length, pxSec, liveOffset);
+  }
+  // throttled live redraw: always renders the LATEST text (a captured-closure
+  // version once replayed a stale first chunk over the finished sheet), and uses
+  // setTimeout rather than rAF so it still fires in backgrounded tabs.
+  let timer = null, queued = null, lastDraw = 0;
+  function live(text) {
+    queued = text;
+    if (timer) return;
+    timer = setTimeout(() => {
+      timer = null; lastDraw = performance.now();
+      drawLive(parsePno(queued).notes); queued = null;   // window is right-anchored: no scrolling
+    }, Math.max(0, 100 - (performance.now() - lastDraw)));
+  }
+  function cancel() { if (timer) { clearTimeout(timer); timer = null; } queued = null; }
+  // playhead: absolute div inside the scroller (scrolls with content, slides under the sticky gutter)
+  const ph = document.createElement("div");
+  ph.style.cssText = `position:absolute; left:0; top:${TRE_TOP - 12}px; width:2px;
+    height:${BAS_TOP + 4 * S + 12 - (TRE_TOP - 12)}px; background:rgba(178,34,34,.8);
+    z-index:1; display:none; pointer-events:none;`;
+  wrap.appendChild(ph);
+  function highlightAt(sec) {
+    // paint sounding noteheads in accent red on a VIEWPORT-sized overlay that rides
+    // wrap.scrollLeft — a full-sheet overlay exceeds the GPU max texture size on long
+    // pieces, and dirtying a software-composited layer at 60fps was the playback lag.
+    if (sec === null) { if (hlG) hlG.clearRect(0, 0, hlW, H); hlLast = -1; return; }
+    const vw = wrap.clientWidth || 860;
+    if (!hlG || hlW !== vw) { hlW = vw; hlG = sizeCanvas(hlC, vw, H); }
+    const sl = wrap.scrollLeft;
+    hlC.style.transform = `translateX(${sl}px)`;
+    hlG.clearRect(0, 0, hlW, H);
+    if (sec < hlLast) hlFrom = 0;   // backward seek: rewind the scan cursor
+    hlLast = sec;
+    while (hlFrom < placed.length && placed[hlFrom].t < sec - 30) hlFrom++;   // 30s = max note dur
+    for (let i = hlFrom; i < placed.length; i++) {
+      const p = placed[i];
+      if (p.t > sec) break;               // placed is time-ordered
+      if (sec >= p.t + p.d) continue;
+      const x = GUT + p.x - sl;           // content -> overlay coords
+      if (x < -20 || x > hlW + 20) continue;
+      hlG.save(); hlG.translate(x, p.y); hlG.rotate(-0.3);
+      hlG.shadowColor = "rgba(214,69,53,.85)"; hlG.shadowBlur = 8;
+      hlG.beginPath(); hlG.ellipse(0, 0, p.cat === 0 ? 6.4 : 5.2, 3.8, 0, 0, 7);
+      if (p.cat <= 1) { hlG.lineWidth = 2; hlG.strokeStyle = "#c0392b"; hlG.stroke(); }
+      else { hlG.fillStyle = "#c0392b"; hlG.fill(); }
+      hlG.restore();
+    }
+  }
+  function playheadAt(sec) {
+    if (sec === null) { ph.style.display = "none"; highlightAt(null); return; }
+    const x = GUT + X0 + (sec - liveOffset) * lastPxSec;
+    ph.style.transform = `translateX(${x}px)`;
+    ph.style.display = "block";
+    const vl = wrap.scrollLeft, vw = wrap.clientWidth;
+    if (x >= vl && x <= vl + vw) {           // follow only while visible: a user who
+      if (x > vl + vw * 0.72) wrap.scrollLeft = x - vw * 0.3;   // scrolled away stays put
+    }
+    highlightAt(sec);   // after follow-scroll so the overlay offset is current
+  }
+  cv.addEventListener("click", (e) => {
+    if (!api.onSeek) return;
+    const sec = ((e.clientX - cv.getBoundingClientRect().left) - X0) / lastPxSec + liveOffset;
+    if (sec >= liveOffset) api.onSeek(sec);
+  });
+  drawGutter(); draw([]);
+  const api = { draw, live, cancel, wrap, playheadAt, onSeek: null };
+  return api;
+})();
+
+// ---------- actions ----------
+async function parityTest() {
+  log("— parity test vs HF reference —");
+  let pass = true;
+  for (const [name, ref] of Object.entries(REF)) {
+    // reset caches by just running from pos 0
+    let logits;
+    for (let p = 0; p < ref.ids.length; p++) logits = await forward(ref.ids[p], p);
+    const order = Array.from(logits.keys()).sort((a, b) => logits[b] - logits[a]).slice(0, 5);
+    const vals = order.map(i => logits[i]);
+    const idsOk = JSON.stringify(order) === JSON.stringify(ref.top_ids);
+    const maxDiff = Math.max(...vals.map((v, j) => Math.abs(v - ref.top_vals[j])));
+    log(`${name}: top ids ${JSON.stringify(order)} ${idsOk ? "==" : "!="} ref ${JSON.stringify(ref.top_ids)}; max |Δlogit| = ${maxDiff.toFixed(4)}`);
+    pass = pass && idsOk && maxDiff < 0.02;
+  }
+  log(pass ? "PARITY: PASS" : "PARITY: FAIL");
+  return pass;
+}
+
+async function klTest() {
+  log(`— KL(HF fp32 ‖ webgpu-${QUANT ? "int8" : "fp32"}) over reference probes —`);
+  const probes = await (await fetch(REF_FILE)).json();
+  const rows = [];
+  for (const p of probes) {
+    let lg;
+    for (let i = 0; i < p.ids.length; i++) lg = await forward(p.ids[i], i);
+    const sm = (v) => { const mx = Math.max(...v); const e = v.map(x => Math.exp(x - mx)); const z = e.reduce((a, b) => a + b); return e.map(x => x / z); };
+    const pr = sm(p.logits), pq = sm(Array.from(lg));
+    let kl = 0, maxd = 0;
+    for (let v = 0; v < 259; v++) {
+      if (pr[v] > 1e-12) kl += pr[v] * Math.log(pr[v] / Math.max(pq[v], 1e-12));
+      maxd = Math.max(maxd, Math.abs(lg[v] - p.logits[v]));
+    }
+    rows.push({ n: p.n, kl: +kl.toFixed(5), maxAbsDiff: +maxd.toFixed(4) });
+    log(`  prefix ${p.n}: KL = ${kl.toFixed(5)} nats, max |Δlogit| = ${maxd.toFixed(4)}`);
+  }
+  const worst = Math.max(...rows.map(r => r.kl));
+  log(`KL TEST: ${worst < 0.1 ? "PASS" : "FAIL"} (worst ${worst.toFixed(5)} vs target < 0.1)`);
+  return rows;
+}
+
+let stopFlag = false, audioCtx = null, playing = [], lastPnoText = "";
+async function generateSlow(n, temp, minp) {
+  const bytes = [];
+  let logits = await forward(256, 0);
+  for (let i = 0; i < n && !stopFlag; i++) {
+    const id = sample(logits, temp, minp);
+    if (id === 257) break;
+    bytes.push(id);
+    logits = await forward(id, i + 1);
+  }
+  return bytes;
+}
+async function fastEquivalenceTest(n = 48) {
+  // greedy decode must match across: verified single-token path, dispatch chain, megakernel
+  stopFlag = false;
+  const a = await generateSlow(n, 0.01, 0.0);
+  const d = (await fastGenerate(n, 0.01, 0.0, 1.0)).bytes;
+  const dOk = a.length === d.length && a.every((v, i) => v === d[i]);
+  log(`dispatch-chain equivalence (greedy ${n}): ${dOk ? "PASS" : "FAIL"}`);
+  let mOk = true;
+  if (MEGA) {
+    const m = (await fastGenerate(n, 0.01, 0.0, 1.0, null, true)).bytes;
+    mOk = a.length === m.length && a.every((v, i) => v === m[i]);
+    log(`megakernel equivalence (greedy ${n}): ${mOk ? "PASS" : "FAIL"}`
+        + (mOk ? "" : ` — diverges at ${a.findIndex((v, i) => v !== m[i])} (a=${a.slice(0,8)} m=${m.slice(0,8)})`));
+  }
+  return dOk && mOk;
+}
+async function generate() {
+  const temp = parseFloat(document.getElementById("temp").value);
+  const minp = parseFloat(document.getElementById("minp").value);
+  const rp = parseFloat(document.getElementById("reppen").value);
+  const n = Math.min(parseInt(document.getElementById("ntok").value), MAXT - 2);
+  stopFlag = false;
+  stopAudio();
+  const t0 = performance.now();
+  let bytes;
+  const liveUI = document.getElementById("liveDraw").checked;
+  if (F) {
+    const r = await fastGenerate(n, temp, minp, rp, (bs) => {
+      if (liveUI) {   // diagnostic kill switch: skip ALL per-chunk rendering when off
+        const txt = bs.map(b => String.fromCharCode(b)).join("");
+        lastPnoText = txt;   // #pno fills lazily on disclosure open — never per chunk
+        SHEET.live(txt);
+      }
+      status(`generating… ${bs.length}/${n} (${(bs.length / ((performance.now() - t0) / 1000)).toFixed(0)} tok/s)`);
+    });
+    bytes = r.bytes;
+  } else {
+    bytes = await generateSlow(n, temp, minp);
+  }
+  const dt = (performance.now() - t0) / 1000;
+  const text = bytes.map(b => String.fromCharCode(b)).join("");
+  lastPnoText = text;
+  document.getElementById("pno").value = text;
+  const { notes, bad } = parsePno(text);
+  SHEET.cancel();              // drop any queued live redraw
+  SHEET.draw(notes);
+  SHEET.wrap.scrollLeft = 0;   // done: jump back to the opening
+  const secs = notes.length ? Math.max(...notes.map(nn => nn.t + nn.d)) : 0;
+  status(`done: ${bytes.length} bytes in ${dt.toFixed(1)}s = ${(bytes.length / dt).toFixed(1)} tok/s | ${notes.length} notes, ${bad} bad bytes, ${secs.toFixed(0)}s of music`);
+  log(`GEN: ${bytes.length} bytes, ${(bytes.length / dt).toFixed(1)} tok/s, ${notes.length} notes, ${bad} bad, ${secs.toFixed(1)}s music`);
+  document.getElementById("btnPlay").disabled = notes.length === 0;
+  return { notes, bad, rate: bytes.length / dt };
+}
+
+// --- Salamander Grand sampler (Alexander Holm, CC-BY 3.0) ---
+const SAMPLE_NOTES = (() => {
+  const names = ["A0"], pcs = ["C", "Ds", "Fs", "A"];
+  for (let o = 1; o <= 7; o++) for (const pc of pcs) names.push(pc + o);
+  names.push("C8");
+  const midiOf = (n) => { const pc = { C: 0, Ds: 3, Fs: 6, A: 9 }[n.slice(0, -1)]; return (parseInt(n.slice(-1)) + 1) * 12 + pc; };
+  return names.map(n => ({ name: n, midi: midiOf(n) }));
+})();
+let pianoBuffers = null, pianoLoad = null;
+function loadPiano(ctx) {
+  // memoize the PROMISE, not the map — a second caller mid-load must wait,
+  // not receive a half-populated sample set
+  pianoLoad ??= (async () => {
+    status("loading piano samples…");
+    const m = new Map();
+    await Promise.all(SAMPLE_NOTES.map(async (s) => {
+      const ab = await (await fetch("piano/" + s.name + ".mp3")).arrayBuffer();
+      m.set(s.midi, await ctx.decodeAudioData(ab));
+    }));
+    status("piano loaded (" + m.size + " samples)");
+    return pianoBuffers = m;
+  })();
+  return pianoLoad;
+}
+function scheduleOne(ctx, master, nn, t0, seek) {
+  let best = 21, bd = 1e9;
+  for (const m of pianoBuffers.keys()) { const d = Math.abs(m - nn.p); if (d < bd) { bd = d; best = m; } }
+  const src = ctx.createBufferSource();
+  src.buffer = pianoBuffers.get(best);
+  src.playbackRate.value = Math.pow(2, (nn.p - best) / 12);
+  const vel = nn.v / 127;
+  const lp = ctx.createBiquadFilter(); lp.type = "lowpass";
+  lp.frequency.value = 700 + Math.pow(vel, 1.7) * 11000; lp.Q.value = 0.2;
+  const g = ctx.createGain();
+  const a = t0 + nn.t - seek, hold = Math.min(nn.d, 10);
+  g.gain.setValueAtTime(Math.pow(vel, 1.6), a);
+  g.gain.setTargetAtTime(0, a + hold, 0.12);   // damper release
+  src.connect(lp); lp.connect(g); g.connect(master);
+  src.start(a); src.stop(a + hold + 0.8);
+  return src;
+}
+function scheduleNotes(ctx, notes, t0, maxNotes = 12000, seek = 0) {   // offline-render path
+  const master = ctx.createGain(); master.gain.value = 0.5; master.connect(ctx.destination);
+  const nodes = [master];
+  let count = 0;
+  for (const nn of notes) {
+    if (nn.t < seek) continue;
+    if (++count > maxNotes) break;
+    nodes.push(scheduleOne(ctx, master, nn, t0, seek));
+  }
+  return nodes;
+}
+const SCHED_HORIZON = 25;   // seconds of audio kept scheduled ahead of the playhead
+let playState = null;
+function topUpSchedule(sec) {
+  // incremental scheduling: building the whole piece's WebAudio graph up front
+  // (3 nodes/note) froze play/seek on long pieces and bloated the mixer
+  const ps = playState;
+  while (ps.si < ps.notes.length && ps.notes[ps.si].t < sec + SCHED_HORIZON) {
+    playing.push(scheduleOne(audioCtx, ps.master, ps.notes[ps.si], ps.t0, ps.seek));
+    ps.si++;
+  }
+}
+async function startPlayback(seek = 0) {
+  const { notes } = parsePno(document.getElementById("pno").value);
+  if (!notes.length) return;
+  audioCtx = audioCtx || new AudioContext();
+  if (audioCtx.state === "suspended") { try { await audioCtx.resume(); } catch {} }
+  await loadPiano(audioCtx);
+  stopAudio();
+  const t0 = audioCtx.currentTime + 0.15;
+  const master = audioCtx.createGain(); master.gain.value = 0.5; master.connect(audioCtx.destination);
+  playing = [master];
+  let si = 0;
+  while (si < notes.length && notes[si].t < seek) si++;
+  playState = { t0, seek, notes, master, si, sndFrom: 0, lastSec: -1,
+                dur: notes.reduce((a, n) => Math.max(a, n.t + n.d), 0) };
+  topUpSchedule(seek);
+  document.getElementById("btnStop").disabled = false;
+  requestAnimationFrame(playheadTick);
+}
+function playheadTick() {
+  if (!playState) return;
+  const ps = playState;
+  const sec = ps.seek + (audioCtx.currentTime - ps.t0);
+  if (sec > ps.dur + 0.3) { stopAudio(); return; }
+  topUpSchedule(sec);
+  SHEET.playheadAt(Math.max(0, sec));
+  if (window.PIANO3D) {
+    if (sec < ps.lastSec) ps.sndFrom = 0;   // backward seek safety
+    ps.lastSec = sec;
+    while (ps.sndFrom < ps.notes.length && ps.notes[ps.sndFrom].t < sec - 30) ps.sndFrom++;
+    const snd = [];
+    for (let i = ps.sndFrom; i < ps.notes.length; i++) {
+      const n = ps.notes[i];
+      if (n.t > sec) break;
+      if (sec < n.t + n.d) snd.push(n);
+    }
+    window.PIANO3D.setSounding(snd);
+  }
+  requestAnimationFrame(playheadTick);
+}
+const play = () => startPlayback(0);
+SHEET.onSeek = (sec) => startPlayback(sec);
+function stopAudio() {
+  for (const n of playing) { try { n.stop ? n.stop() : n.disconnect(); } catch {} }
+  playing = []; playState = null; SHEET.playheadAt(null);
+  if (window.PIANO3D) window.PIANO3D.reset();
+}
+async function offlineAudioTest(seconds = 8) {  // ears-free verification
+  const { notes } = parsePno(document.getElementById("pno").value);
+  const clipped = notes.filter(n => n.t < seconds);
+  if (!clipped.length) return { error: "no notes" };
+  const ctx = new OfflineAudioContext(2, 44100 * seconds, 44100);
+  await loadPiano(ctx);
+  scheduleNotes(ctx, clipped, 0.05);
+  const buf = await ctx.startRendering();
+  const ch = buf.getChannelData(0);
+  let peak = 0, sumsq = 0;
+  for (let i = 0; i < ch.length; i++) { const v = Math.abs(ch[i]); peak = Math.max(peak, v); sumsq += v * v; }
+  return { notesScheduled: clipped.length, peak: +peak.toFixed(3), rms: +Math.sqrt(sumsq / ch.length).toFixed(4) };
+}
+
+document.getElementById("rawpno").addEventListener("toggle", (e) => {
+  if (e.target.open) document.getElementById("pno").value = lastPnoText;
+});
+document.getElementById("btnTest").onclick = () => QUANT ? klTest() : parityTest();
+document.getElementById("btnGen").onclick = () => generate();
+document.getElementById("btnPlay").onclick = () => play();
+document.getElementById("btnStop").onclick = () => { stopFlag = true; stopAudio(); };
+window.musicgpt = { parityTest, klTest, longParityTest, generate, fastGenerate, fastEquivalenceTest, benchCurve, forward, parsePno, offlineAudioTest };  // for automated testing
+init().catch(e => { status("INIT ERROR: " + e.message); log("INIT ERROR: " + e.stack); });
+</script>
+<script type="module">
+// ============ 3D piano (three.js r170, vendored) ============
+// 88 keys built from boxes; keys pivot at their rear edge and glow the app's
+// accent red while sounding. Driven by playheadTick via window.PIANO3D.
+import * as THREE from "./vendor/three.module.min.js";
+
+const box = document.getElementById("piano3d");
+const HGT = 175;
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(2, devicePixelRatio || 1));
+renderer.setSize(box.clientWidth, HGT);
+box.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const cam = new THREE.PerspectiveCamera(30, box.clientWidth / HGT, 0.1, 400);
+scene.add(new THREE.HemisphereLight(0xf4f0e8, 0x1a1a26, 1.0));
+const dl = new THREE.DirectionalLight(0xfff0dd, 1.8);
+dl.position.set(-18, 34, 22); scene.add(dl);
+
+const kb = new THREE.Group(); scene.add(kb);
+const ACCENT = new THREE.Color(0xc0392b);
+const whiteBase = new THREE.MeshStandardMaterial({ color: 0xf5f2e9, roughness: 0.42, emissive: ACCENT, emissiveIntensity: 0 });
+const blackBase = new THREE.MeshStandardMaterial({ color: 0x17171b, roughness: 0.32, metalness: 0.2, emissive: ACCENT, emissiveIntensity: 0 });
+const caseMat = new THREE.MeshStandardMaterial({ color: 0x201c1a, roughness: 0.5, metalness: 0.1 });
+
+// keys: whites are 1 unit wide; blacks straddle white boundaries with per-pc offsets
+const WHITE_PC = new Set([0, 2, 4, 5, 7, 9, 11]);
+const BLACK_OFF = { 1: -0.14, 3: 0.14, 6: -0.16, 8: 0, 10: 0.16 };
+const whiteGeo = new THREE.BoxGeometry(0.92, 0.55, 5.6); whiteGeo.translate(0, -0.275, 2.8);  // pivot at rear
+const blackGeo = new THREE.BoxGeometry(0.56, 0.52, 3.5); blackGeo.translate(0, -0.1, 1.75);
+const keys = new Map();   // midi -> { mesh, black }
+let wx = 0;
+for (let m = 21; m <= 108; m++) {
+  const pc = m % 12, isW = WHITE_PC.has(pc);
+  const mesh = new THREE.Mesh(isW ? whiteGeo : blackGeo, (isW ? whiteBase : blackBase).clone());
+  if (isW) { mesh.position.set(wx + 0.5, 0, 0); wx += 1; }
+  else { mesh.position.set(wx + BLACK_OFF[pc], 0.45, 0.15); }
+  kb.add(mesh);
+  keys.set(m, { mesh, black: !isW });
+}
+kb.position.x = -26;   // center the 52-unit keyboard
+
+// case: base slab, rear rail, side cheeks, red felt strip
+const add = (geo, x, y, z, mat = caseMat) => { const q = new THREE.Mesh(geo, mat); q.position.set(x, y, z); scene.add(q); return q; };
+add(new THREE.BoxGeometry(55.6, 1.0, 7.6), 0, -1.05, 2.6);
+add(new THREE.BoxGeometry(55.6, 2.6, 1.6), 0, 0.25, -0.95);
+add(new THREE.BoxGeometry(1.8, 2.6, 7.8), -27.1, -0.25, 2.5);
+add(new THREE.BoxGeometry(1.8, 2.6, 7.8), 27.1, -0.25, 2.5);
+add(new THREE.BoxGeometry(52.4, 0.1, 0.28), 0, 0.62, -0.02,
+    new THREE.MeshStandardMaterial({ color: 0xb03a2e, roughness: 0.9 }));
+
+function fit() {
+  const w = box.clientWidth || 860;
+  const aspect = w / HGT;
+  cam.aspect = aspect;
+  const hf = 2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(30) / 2) * aspect);
+  const dist = 29.5 / Math.tan(hf / 2);
+  cam.position.set(0, dist * 0.60, dist * 0.80);
+  cam.lookAt(0, -0.8, 1.8);
+  cam.updateProjectionMatrix();
+  renderer.setSize(w, HGT);
+  needsRender = 3;
+}
+let needsRender = 3;
+addEventListener("resize", fit);
+fit();
+
+const pressed = new Map();   // midi -> velocity
+window.PIANO3D = {
+  setSounding(list) { pressed.clear(); for (const n of list) pressed.set(n.p, n.v); needsRender = 2; },
+  reset() { pressed.clear(); needsRender = 2; },
+};
+
+let last = performance.now();
+function loop(t) {
+  requestAnimationFrame(loop);
+  const dt = Math.min(0.05, (t - last) / 1000); last = t;
+  let moving = pressed.size > 0;
+  for (const [m, k] of keys) {
+    const v = pressed.get(m);
+    const target = v !== undefined ? (k.black ? 0.055 : 0.04) : 0;
+    const r = k.mesh.rotation.x;
+    if (Math.abs(target - r) > 4e-4) {
+      k.mesh.rotation.x = r + (target - r) * Math.min(1, dt * (v !== undefined ? 38 : 16));
+      moving = true;
+    }
+    const eTarget = v !== undefined ? 0.25 + 0.6 * Math.min(1, v / 127) : 0;
+    const e = k.mesh.material.emissiveIntensity;
+    if (Math.abs(eTarget - e) > 0.01) {
+      k.mesh.material.emissiveIntensity = e + (eTarget - e) * Math.min(1, dt * 20);
+      moving = true;
+    }
+  }
+  if (moving || needsRender > 0) { renderer.render(scene, cam); if (needsRender > 0) needsRender--; }
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
